@@ -8,13 +8,39 @@ PopGun Space Arena Demo (Unreal Engine) — Asset Credits
 HUD Font:
 - Barlow Condensed © 2017 The Barlow Project Authors (SIL Open Font License 1.1) — https://github.com/jpt/barlow (Content/UI/BarlowCondensed-*.ttf, license in Content/UI/OFL.txt)
 
-Sound Effects & Engine Layers (imported into Content/Audio/SFX/):
+Sound Effects & Engine Layers (CC0 1.0 Public Domain — imported into Content/Audio/SFX/):
+- Courtesy attribution: 16 sounds derived from Kenney audio packs (https://kenney.nl — CC0 1.0 Public Domain) and 11 sounds procedurally synthesized in Python (`scripts/generate_space_arena_sfx.py` in the PopGun engine repository — CC0 1.0 Public Domain):
+  - `SW_beacon_heal.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_boost_loop.wav` — derived from Kenney Sci-Fi Sounds (`thrusterFire_000.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_capital_hull_hit.wav` — derived from Kenney Sci-Fi Sounds (`impactMetal_003.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_capital_main_gun_fire.wav` — derived from Kenney Sci-Fi Sounds (`lowFrequency_explosion_001.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_capital_shield_deflect.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_collision.wav` — derived from Kenney Impact Sounds (`impactPlate_heavy_000.ogg`, https://kenney.nl/assets/impact-sounds) — CC0 1.0 Public Domain
+  - `SW_enemy_hull_hit.wav` — derived from Kenney Sci-Fi Sounds (`impactMetal_000.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_enemy_shield_hit.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_engine_drive_loop.wav` — derived from Kenney Sci-Fi Sounds (`spaceEngine_002.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_engine_hum_loop.wav` — derived from Kenney Sci-Fi Sounds (`spaceEngineLow_002.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_explosion_distant.wav` — derived from Kenney Sci-Fi Sounds (`lowFrequency_explosion_000.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_explosion_fighter_near.wav` — derived from Kenney Sci-Fi Sounds (`explosionCrunch_004.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_flak_turret_fire.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_gate_boost.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_lock_acquired.wav` — derived from Kenney Interface Sounds (`confirmation_003.ogg`, https://kenney.nl/assets/interface-sounds) — CC0 1.0 Public Domain
+  - `SW_lock_beep.wav` — derived from Kenney Interface Sounds (`glass_002.ogg`, https://kenney.nl/assets/interface-sounds) — CC0 1.0 Public Domain
+  - `SW_lock_denied.wav` — derived from Kenney Interface Sounds (`error_003.ogg`, https://kenney.nl/assets/interface-sounds) — CC0 1.0 Public Domain
+  - `SW_missile_launch.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_player_flak_hit.wav` — derived from Kenney Sci-Fi Sounds (`explosionCrunch_000.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_player_hull_hit.wav` — derived from Kenney Impact Sounds (`impactPunch_heavy_000.ogg`, https://kenney.nl/assets/impact-sounds) — CC0 1.0 Public Domain
+  - `SW_player_laser_v1.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_player_laser_v2.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_player_laser_v3.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_player_shield_hit.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+  - `SW_remote_laser_heavy.wav` — derived from Kenney Sci-Fi Sounds (`laserLarge_000.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_remote_laser_light.wav` — derived from Kenney Sci-Fi Sounds (`laserSmall_001.ogg`, https://kenney.nl/assets/sci-fi-sounds) — CC0 1.0 Public Domain
+  - `SW_torpedo_launch.wav` — PopGun procedural synth (`scripts/generate_space_arena_sfx.py`) — CC0 1.0 Public Domain
+
 Music (Synthaurion — https://soundcloud.com/synthaurion | https://www.jamendo.com/artist/363117/synthaurion):
 - Gameplay #1 (`SW_music_01`): "Rebelion" (album: Rebellion, 2013) — CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/ | https://www.jamendo.com/track/1087500/rebelion)
 - Menu (`SW_music_02`): "In The Well Of Fate" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649992/in-the-well-of-fate)
 - Gameplay #2 (`SW_music_03`): "The Rise Of The New Sun" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649982/the-rise-of-the-new-sun)
 - Gameplay #3 (`SW_music_04`): "New Life" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649989/new-life)
 - Gameplay #4 (`SW_music_05`): "Towards The Star Of Hope" (album: Distant Frontier, 2010) — CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/ | https://www.jamendo.com/track/649987/towards-the-star-of-hope)
-
-Sound Effects:
-- Placeholder/open SFX slot: commercial third-party SFX packs are excluded from this open-source repository.

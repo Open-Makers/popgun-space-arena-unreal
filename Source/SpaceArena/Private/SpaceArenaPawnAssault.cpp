@@ -10,7 +10,6 @@
 
 namespace
 {
-	constexpr float RoundResetSecs = 8.0f;
 	constexpr float ShieldsDownBannerSecs = 3.0f;
 	constexpr int32 ExpectedShieldGensPerHull = 2;
 	constexpr int32 ExpectedTurretsPerHull = 12;
@@ -330,10 +329,12 @@ void ASpaceArenaPawn::UpdateAssaultState(const TArray<FPopgunEntity>& Entities, 
 		else if (Entity.Character == SpaceArenaAssault::Core)
 		{
 			// The core's shield field carries the match clock
-			Next.RemainingSecs = FMath::Clamp(Entity.Shield, 0.0f, SpaceArenaAssault::MatchSecs);
+			const float MatchDurationSecs = SpaceArenaAssault::MatchSecs();
+			Next.RemainingSecs = MatchDurationSecs > 0.0f ? FMath::Clamp(Entity.Shield, 0.0f, MatchDurationSecs) : FMath::Max(0.0f, Entity.Shield);
 			Next.bCoreSeen[Team] = true;
 			Next.bCoreAlive[Team] = Entity.bAlive;
-			Next.CoreHp[Team] = FMath::Clamp(Entity.Hp / SpaceArenaAssault::MaxHp(SpaceArenaAssault::Core), 0.0f, 1.0f);
+			const float CoreMaxHp = SpaceArenaAssault::MaxHp(SpaceArenaAssault::Core);
+			Next.CoreHp[Team] = CoreMaxHp > 0.0f ? FMath::Clamp(Entity.Hp / CoreMaxHp, 0.0f, 1.0f) : 0.0f;
 		}
 	}
 
@@ -377,7 +378,7 @@ void ASpaceArenaPawn::UpdateAssaultState(const TArray<FPopgunEntity>& Entities, 
 	if (!Prev.bRoundOver && bBothCoresSeen && (!bBothCoresAlive || Next.RemainingSecs <= 0.05f))
 	{
 		Next.bRoundOver = true;
-		Next.NextSortieSecs = RoundResetSecs;
+		Next.NextSortieSecs = SpaceArenaServerRules::Get().RoundResetSecs;
 		if (!Next.bCoreAlive[1] || !Next.bCoreAlive[2])
 		{
 			Next.WinnerTeam = Next.bCoreAlive[1] ? 1 : 2;
@@ -390,13 +391,12 @@ void ASpaceArenaPawn::UpdateAssaultState(const TArray<FPopgunEntity>& Entities, 
 	else if (Prev.bRoundOver)
 	{
 		Next.NextSortieSecs = FMath::Max(0.0f, Prev.NextSortieSecs - DeltaSeconds);
-		if (bBothCoresAlive && Next.RemainingSecs > SpaceArenaAssault::MatchSecs - 10.0f)
+		const float MatchDurationSecs = SpaceArenaAssault::MatchSecs();
+		if (bBothCoresAlive && MatchDurationSecs > 0.0f && Next.RemainingSecs > MatchDurationSecs - 10.0f)
 		{
 			Next.bRoundOver = false;
 			Next.WinnerTeam = 0;
-			MissileAmmo = MaxMissiles;
 			MissileCooldown = 0.0f;
-			TorpedoAmmo = SpaceArenaAssault::MaxTorpedoes;
 			TorpedoCooldown = 0.0f;
 			bManualTargetPinned = false;
 			ResetMissileLock(-1);
@@ -406,19 +406,6 @@ void ASpaceArenaPawn::UpdateAssaultState(const TArray<FPopgunEntity>& Entities, 
 	Assault = Next;
 
 	TorpedoCooldown = FMath::Max(0.0f, TorpedoCooldown - DeltaSeconds);
-	if (IsNearResupply() && (MissileAmmo < MaxMissiles || TorpedoAmmo < SpaceArenaAssault::MaxTorpedoes || TorpedoCooldown > 0.0f))
-	{
-		// Refill ammo only; MissileCooldown is intentionally preserved so hovering in resupply cannot fire 1 missile/tick.
-		MissileAmmo = MaxMissiles;
-		TorpedoAmmo = SpaceArenaAssault::MaxTorpedoes;
-		TorpedoCooldown = 0.0f;
-		ResupplyFlashAlpha = 1.0f;
-		UWorld* World = GetWorld();
-		if (USpaceArenaAudioSubsystem* Audio = World ? USpaceArenaAudioSubsystem::Get(World) : nullptr)
-		{
-			Audio->PlayBeaconHeal(World);
-		}
-	}
 
 	HitFeedbackAlpha = FMath::Max(0.0f, HitFeedbackAlpha - DeltaSeconds * 2.5f);
 	ResupplyFlashAlpha = FMath::Max(0.0f, ResupplyFlashAlpha - DeltaSeconds * 0.8f);

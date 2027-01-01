@@ -9,9 +9,13 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "PopgunBlueprintLibrary.h"
 #include "PopgunClientComponent.h"
+#include "PopgunNativeApi.h"
+#include "popgun_coords_math.h"
 #include "SpaceArenaAudio.h"
 #include "SpaceArenaCarrierAssault.h"
 #include "SpaceArenaCarrierBatteries.h"
@@ -24,10 +28,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogSpaceArenaCarriers, Log, All);
 // Hull profile numbers come from the hero_{aurora,bastion}7.py artwork (Blender metres).
 namespace SpaceArenaCarriers
 {
-	const TCHAR* const MapName = TEXT("carriers");
-	// FNV-1a 64 of "popgun-space/carriers/v7"; older servers send the name with hash 0 and stay on the legacy layout
 	constexpr float HangarFillIntensity = 5.8f;
-	constexpr uint64 MapHash = 0xcbdf14d948f4d797ULL;
 
 	FTransform AuroraTransform()
 	{
@@ -151,47 +152,6 @@ namespace SpaceArenaCarriers
 			return Out;
 		}();
 		return Profile;
-	}
-
-	// Same sphere chains as the Rust server (UE local metres); legacy station spheres are dropped on this map
-	TArray<FPopgunObstacle> BuildCarrierObstacles()
-	{
-		TArray<FPopgunObstacle> Out;
-		const FTransform Aurora = AuroraTransform();
-		const FTransform Bastion = BastionTransform();
-		auto Add = [&Out](const FTransform& Hull, double X, double Y, double Z, double RadiusM)
-		{
-			FPopgunObstacle Obs;
-			Obs.PositionCm = Hull.TransformPosition(FVector(X, Y, Z) * 100.0);
-			Obs.RadiusCm = static_cast<float>(RadiusM * 100.0);
-			Obs.Kind = 0;
-			Out.Add(Obs);
-		};
-		// Order matches the server: Aurora grid, Aurora caps, Bastion chain, Bastion caps
-		for (int32 X = -1200; X <= 1200; X += 150)
-		{
-			for (const int32 Y : { -150, 0, 150 })
-			{
-				Add(Aurora, X, Y, -48.0, 107.0);
-			}
-		}
-		Add(Aurora, -1250.0, 0.0, -48.0, 100.0);
-		Add(Aurora, 1300.0, 0.0, -48.0, 100.0);
-		for (int32 X = -1200; X <= 1200; X += 150)
-		{
-			Add(Bastion, X, 0.0, 0.0, 125.0);
-		}
-		Add(Bastion, -1255.0, 0.0, 0.0, 125.0);
-		Add(Bastion, 1275.0, 0.0, 0.0, 125.0);
-		return Out;
-	}
-
-	// Same filter as the server: keep non-station obstacles larger than 10 m (drops stations and gate pylons)
-	TArray<FPopgunObstacle> ComposeCarrierObstacles(TArray<FPopgunObstacle> Legacy)
-	{
-		Legacy.RemoveAll([](const FPopgunObstacle& Obs) { return Obs.Kind == 0 || Obs.RadiusCm <= 1000.0f; });
-		Legacy.Append(BuildCarrierObstacles());
-		return Legacy;
 	}
 
 	uint32 HashMix(uint32 X)
@@ -1257,23 +1217,127 @@ TArray<FVector> ASpaceArenaGameMode::GetCarrierBlipLocationsCm() const
 	return Result;
 }
 
-void ASpaceArenaGameMode::SyncServerMap(const FString& MapName, int64 MapHash)
+namespace SpaceArenaCarriers
 {
-	// Callers pass this only for a welcomed session, so an empty name is an authoritative legacy server
-	const bool bWantsCarriers = MapName.Equals(SpaceArenaCarriers::MapName, ESearchCase::CaseSensitive)
-		&& static_cast<uint64>(MapHash) == SpaceArenaCarriers::MapHash;
-	if (bWantsCarriers == bCarriersLayout)
+	bool LoadMenuBackdropMapBytes(TArray<uint8>& OutBytes, FString& OutPath)
+	{
+		// Prefer the live repo map in dev checkouts; fall back to the UFS-staged map in packaged builds.
+		const FString Candidates[] = {
+			FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../../maps/carriers.toml"))),
+			FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Maps/carriers.toml"))
+		};
+		for (const FString& Candidate : Candidates)
+		{
+			OutBytes.Reset();
+			if (FFileHelper::LoadFileToArray(OutBytes, *Candidate) && !OutBytes.IsEmpty())
+			{
+				OutPath = Candidate;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void ReadObstaclesFromNativeClient(const PopgunClient* NativeClient, TArray<FPopgunObstacle>& OutObstacles)
+	{
+		OutObstacles.Reset();
+		const FPopgunNativeApi& Api = FPopgunNativeApi::Get();
+		if (NativeClient == nullptr || !Api.IsLoaded() || Api.space_obstacles == nullptr)
+		{
+			return;
+		}
+		const uint32 Count = Api.space_obstacles(NativeClient, nullptr, 0);
+		if (Count == 0u || Count == UINT32_MAX)
+		{
+			return;
+		}
+		TArray<PopgunObstacle> Raw;
+		Raw.SetNumZeroed(static_cast<int32>(Count));
+		const uint32 Written = Api.space_obstacles(NativeClient, Raw.GetData(), Count);
+		if (Written == UINT32_MAX)
+		{
+			return;
+		}
+		OutObstacles.Reserve(static_cast<int32>(Written));
+		for (uint32 Idx = 0; Idx < Written; ++Idx)
+		{
+			const PopgunObstacle& R = Raw[static_cast<int32>(Idx)];
+			const PopgunVec3d Pos = popgun_server_to_ue_pos_cm(R.x, R.y, R.z);
+			FPopgunObstacle Obs;
+			Obs.PositionCm = FVector(Pos.x, Pos.y, Pos.z);
+			Obs.RadiusCm = R.radius * 100.0f;
+			Obs.Kind = static_cast<int32>(R.kind);
+			OutObstacles.Add(Obs);
+		}
+	}
+}
+
+void ASpaceArenaGameMode::SyncMapReady(const UPopgunClientComponent* Client)
+{
+	const bool bReady = Client != nullptr && Client->IsMapReady();
+	if (bReady == bCarriersLayout)
 	{
 		return;
 	}
-	if (bWantsCarriers)
+	if (bReady)
 	{
-		SwitchToCarriersLayout();
+		ClearCarriersLayout();
+		BuildCarriersLayout(Client);
 	}
 	else
 	{
-		RestoreLegacyLayout();
+		ClearCarriersLayout();
+		BuildMenuBackdropLayout();
 	}
+}
+
+void ASpaceArenaGameMode::BuildMenuBackdropLayout()
+{
+	if (bCarriersLayout || bMenuBackdropLayout)
+	{
+		return;
+	}
+
+	FPopgunNativeApi& Api = FPopgunNativeApi::Get();
+	if (!Api.IsLoaded() || Api.client_set_map_bytes == nullptr || Api.space_obstacles == nullptr)
+	{
+		UE_LOG(LogSpaceArenaCarriers, Warning, TEXT("Skipping menu backdrop: Popgun native API is not loaded."));
+		return;
+	}
+
+	TArray<uint8> Bytes;
+	FString MapPath;
+	if (!SpaceArenaCarriers::LoadMenuBackdropMapBytes(Bytes, MapPath))
+	{
+		UE_LOG(LogSpaceArenaCarriers, Warning, TEXT("Skipping menu backdrop: carriers.toml not found."));
+		return;
+	}
+
+	PopgunClient* TempClient = Api.CreateClient();
+	if (TempClient == nullptr)
+	{
+		return;
+	}
+
+	const uint8 Rc = Api.client_set_map_bytes(TempClient, Bytes.GetData(), static_cast<size_t>(Bytes.Num()));
+	if (Rc != 0)
+	{
+		UE_LOG(LogSpaceArenaCarriers, Warning, TEXT("Skipping menu backdrop: failed to load '%s' (rc=%u)."), *MapPath, static_cast<uint32>(Rc));
+		Api.DestroyClient(TempClient);
+		return;
+	}
+
+	const PopgunClient* PreviousClient = SpaceArenaAssault::GetActiveNativeClient();
+	SpaceArenaAssault::SetActiveNativeClient(TempClient);
+
+	SpaceArenaCarriers::ReadObstaclesFromNativeClient(TempClient, ServerObstacles);
+	SpawnAsteroidsFromObstacles();
+	SpawnCarrierShips();
+
+	SpaceArenaAssault::SetActiveNativeClient(PreviousClient);
+	Api.DestroyClient(TempClient);
+
+	bMenuBackdropLayout = true;
 }
 
 void ASpaceArenaGameMode::NotifyServerSessionStarted()
@@ -1295,51 +1359,33 @@ bool ASpaceArenaGameMode::ConsumeCarrierSpawnFacingReset()
 	return true;
 }
 
-void ASpaceArenaGameMode::RebuildServerObstacles()
+void ASpaceArenaGameMode::RebuildServerObstacles(const UPopgunClientComponent* Client)
 {
-	TArray<FPopgunObstacle> Obstacles = UPopgunBlueprintLibrary::GetSpaceObstacles();
-	if (bCarriersLayout)
-	{
-		Obstacles = SpaceArenaCarriers::ComposeCarrierObstacles(MoveTemp(Obstacles));
-	}
-	ServerObstacles = MoveTemp(Obstacles);
+	ServerObstacles = UPopgunBlueprintLibrary::GetSpaceObstacles(Client);
 }
 
-void ASpaceArenaGameMode::SwitchToCarriersLayout()
+void ASpaceArenaGameMode::BuildCarriersLayout(const UPopgunClientComponent* Client)
 {
-	if (bCarriersLayout)
+	if (bCarriersLayout || Client == nullptr || !Client->IsMapReady())
 	{
 		return;
 	}
-
-	TSet<const AActor*> RemovedActors;
-	for (const TWeakObjectPtr<AActor>& Weak : LegacyLandmarkActors)
+	if (bMenuBackdropLayout)
 	{
-		if (AActor* Actor = Weak.Get())
-		{
-			RemovedActors.Add(Actor);
-			Actor->Destroy();
-		}
+		ClearCarriersLayout();
 	}
-	LegacyLandmarkActors.Reset();
-	Gates.Reset();
-	Beacons.Reset();
-	RotatingProps.RemoveAll([&RemovedActors](const FRotatingProp& Prop)
-	{
-		const USceneComponent* Comp = Prop.Component.Get();
-		return !Comp || RemovedActors.Contains(Comp->GetOwner());
-	});
 
 	bCarriersLayout = true;
 	bCarrierFacingPending = true;
-	RebuildServerObstacles();
+	RebuildServerObstacles(Client);
+	SpawnAsteroidsFromObstacles();
 	SpawnCarrierShips();
 	CreateCarrierEffectPools();
 }
 
-void ASpaceArenaGameMode::RestoreLegacyLayout()
+void ASpaceArenaGameMode::ClearCarriersLayout()
 {
-	if (!bCarriersLayout)
+	if (!bCarriersLayout && !bMenuBackdropLayout)
 	{
 		return;
 	}
@@ -1354,10 +1400,19 @@ void ASpaceArenaGameMode::RestoreLegacyLayout()
 		}
 		CarrierBattle.Reset();
 	}
+	for (const TWeakObjectPtr<AActor>& Weak : AsteroidActors)
+	{
+		if (AActor* Actor = Weak.Get())
+		{
+			Actor->Destroy();
+		}
+	}
+	AsteroidActors.Reset();
+	RotatingProps.Reset();
+	ServerObstacles.Reset();
 	bCarriersLayout = false;
+	bMenuBackdropLayout = false;
 	bCarrierFacingPending = false;
-	RebuildServerObstacles();
-	SpawnLegacyLandmarks();
 }
 
 void ASpaceArenaGameMode::SpawnCarrierShips()
@@ -1543,29 +1598,61 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FSpaceArenaCarrierLayoutTest::RunTest(const FString& Parameters)
 {
 	using namespace SpaceArenaCarriers;
-	const TArray<FPopgunObstacle> Chains = BuildCarrierObstacles();
+	const SpaceArenaAssault::FScopedTestMapClient MapScope;
+	TestTrue(TEXT("Test client loads maps/carriers.toml"), MapScope.bMapLoaded);
+	if (!MapScope.bMapLoaded)
+	{
+		return false;
+	}
+
+	const FPopgunNativeApi& Api = FPopgunNativeApi::Get();
+	TestTrue(TEXT("space_obstacles FFI bound"), Api.space_obstacles != nullptr);
+	if (!Api.space_obstacles)
+	{
+		return false;
+	}
+	const uint32 Count = Api.space_obstacles(MapScope.Client, nullptr, 0);
+	TestTrue(TEXT("Map obstacle count is valid"), Count != UINT32_MAX && Count > 0u);
+	TArray<PopgunObstacle> Raw;
+	Raw.SetNumZeroed(Count);
+	Api.space_obstacles(MapScope.Client, Raw.GetData(), Count);
+
+	TArray<FPopgunObstacle> AllObstacles;
+	TArray<FPopgunObstacle> Chains;
+	TArray<FPopgunObstacle> Asteroids;
+	AllObstacles.Reserve(Raw.Num());
+	for (const PopgunObstacle& R : Raw)
+	{
+		const PopgunVec3d Pos = popgun_server_to_ue_pos_cm(R.x, R.y, R.z);
+		FPopgunObstacle Obs;
+		Obs.PositionCm = FVector(Pos.x, Pos.y, Pos.z);
+		Obs.RadiusCm = R.radius * 100.0f;
+		Obs.Kind = static_cast<int32>(R.kind);
+		AllObstacles.Add(Obs);
+		if (Obs.Kind == 0)
+		{
+			Chains.Add(Obs);
+		}
+		else
+		{
+			Asteroids.Add(Obs);
+		}
+	}
+
 	TestEqual(TEXT("51 + 2 Aurora and 17 + 2 Bastion spheres"), Chains.Num(), 72);
-	TestTrue(TEXT("Chains are never station-kind so the legacy filter cannot drop them twice"), Chains.FilterByPredicate([](const FPopgunObstacle& O) { return O.Kind != 0; }).IsEmpty());
+	TestEqual(TEXT("16 asteroids in map"), Asteroids.Num(), 16);
+	TestEqual(TEXT("16 asteroids + 72 hull spheres"), AllObstacles.Num(), 88);
 
 	// First Aurora sphere (x=-1200,y=-150,z=-48, r=107) and last Bastion sphere (x=1275, r=125) in world cm
 	const FVector AuroraOrigin = SpaceArenaAssault::CarrierOriginCm(1);
-	TestTrue(TEXT("Aurora first sphere center"), Chains[0].PositionCm.Equals(AuroraOrigin + FVector(-120000.0, -15000.0, -4800.0), 0.5));
+	TestTrue(TEXT("Aurora first sphere center"), Chains[0].PositionCm.Equals(AuroraOrigin + FVector(-120000.0, -15000.0, -4800.0), 1.0));
 	TestEqual(TEXT("Aurora grid radius"), Chains[0].RadiusCm, 10700.0f);
-	TestTrue(TEXT("Aurora bow cap center and radius"), Chains[52].PositionCm.Equals(AuroraOrigin + FVector(130000.0, 0.0, -4800.0), 0.5) && Chains[52].RadiusCm == 10000.0f);
+	TestTrue(TEXT("Aurora bow cap center and radius"), Chains[52].PositionCm.Equals(AuroraOrigin + FVector(130000.0, 0.0, -4800.0), 1.0) && Chains[52].RadiusCm == 10000.0f);
 	const FVector BastionFirst = BastionTransform().TransformPosition(FVector(-120000.0, 0.0, 0.0));
-	TestTrue(TEXT("Bastion chain starts at x=-1200"), Chains[53].PositionCm.Equals(BastionFirst, 0.5) && Chains[53].RadiusCm == 12500.0f);
+	TestTrue(TEXT("Bastion chain starts at x=-1200"), Chains[53].PositionCm.Equals(BastionFirst, 1.0) && Chains[53].RadiusCm == 12500.0f);
 	const FVector BastionBowCap = BastionTransform().TransformPosition(FVector(127500.0, 0.0, 0.0));
-	TestTrue(TEXT("Bastion bow cap is last"), Chains.Last().PositionCm.Equals(BastionBowCap, 0.5) && Chains.Last().RadiusCm == 12500.0f);
-
-	const TArray<FPopgunObstacle> Legacy = UPopgunBlueprintLibrary::GetSpaceObstacles();
-	const TArray<FPopgunObstacle> Composed = ComposeCarrierObstacles(Legacy);
-	TestEqual(TEXT("16 asteroids + 72 hull spheres"), Composed.Num(), 88);
-	TestEqual(TEXT("Only the 16 asteroids survive from legacy"), Composed.Num() - Chains.Num(), 16);
-	TestTrue(TEXT("No station or gate pylon (<=10 m) remains"), Composed.FilterByPredicate([](const FPopgunObstacle& O) { return O.RadiusCm <= 1000.0f && O.Kind != 0; }).IsEmpty());
-	TestTrue(TEXT("Legacy list is untouched"), Legacy.Num() > 16);
-
-	TestEqual(TEXT("Map hash is the v7 FNV-1a of popgun-space/carriers/v7"), MapHash, 0xcbdf14d948f4d797ULL);
-	TestEqual(TEXT("Map name"), FString(MapName), FString(TEXT("carriers")));
+	TestTrue(TEXT("Bastion bow cap is last"), Chains.Last().PositionCm.Equals(BastionBowCap, 1.0) && Chains.Last().RadiusCm == 12500.0f);
+	TestTrue(TEXT("Map arena radius from FFI is positive"), SpaceArenaAssault::ArenaRadiusCm() > 100000.0f);
 
 	// Server samples: ids 0, 1, 2, 3, 128 and 255 in hull-local metres (dual lateral bays)
 	const FTransform Aurora = AuroraTransform();
@@ -1923,6 +2010,44 @@ bool FSpaceArenaCarrierSalvoTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Close impact dimmed to ~0.15"), FMath::IsNearlyEqual(CameraFlashDimFactor(Origin, &NearCam), 0.15f, 1e-3f));
 	TestTrue(TEXT("Far impact stays at 1.0"), FMath::IsNearlyEqual(CameraFlashDimFactor(Origin, &FarCam), 1.0f, 1e-3f));
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSpaceArenaMenuBackdropTest,
+	"SpaceArena.Carriers.MenuBackdropFromFile",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSpaceArenaMenuBackdropTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	TestNotNull(TEXT("Transient world created"), World);
+	if (!World)
+	{
+		return false;
+	}
+
+	ASpaceArenaGameMode* GameMode = World->SpawnActor<ASpaceArenaGameMode>();
+	TestNotNull(TEXT("GameMode spawned"), GameMode);
+	if (!GameMode)
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+
+	const PopgunClient* PrevClient = SpaceArenaAssault::GetActiveNativeClient();
+	GameMode->BuildMenuBackdropLayout();
+
+	TestTrue(TEXT("Menu backdrop builds from maps/carriers.toml when offline"), GameMode->IsMenuBackdropLayout());
+	TestFalse(TEXT("Menu backdrop does not activate live carriers match state"), GameMode->IsCarriersLayout());
+	TestEqual(TEXT("Menu backdrop loads all 88 carrier map obstacles"), GameMode->GetServerObstacles().Num(), 88);
+	TestEqual(TEXT("Active native client is restored after backdrop load"), SpaceArenaAssault::GetActiveNativeClient(), PrevClient);
+
+	GameMode->ClearCarriersLayout();
+	TestFalse(TEXT("ClearCarriersLayout tears down menu backdrop"), GameMode->IsMenuBackdropLayout());
+	TestEqual(TEXT("ClearCarriersLayout empties obstacles"), GameMode->GetServerObstacles().Num(), 0);
+
+	World->DestroyWorld(false);
 	return true;
 }
 

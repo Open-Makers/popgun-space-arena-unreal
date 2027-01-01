@@ -16,9 +16,12 @@ if [[ -n "${forbidden}" ]]; then
   exit 1
 fi
 
-extra_forbidden="$(find . -maxdepth 8 -not -path './.git/*' | sed 's|^\./||' | grep -E 'SourceAssets/Audio/SFX/|SW_.*\.wav$' || true)"
-if [[ -n "${extra_forbidden}" ]]; then
-  printf 'error: non-redistributable audio/assets present:\n%s\n' "${extra_forbidden}" >&2
+sonniss_refs="$(grep -rIin \
+  --exclude-dir=.git --exclude-dir=Plugins \
+  --exclude='check-hygiene.sh' \
+  'sonniss' . || true)"
+if [[ -n "${sonniss_refs}" ]]; then
+  printf 'error: non-redistributable Sonniss references found:\n%s\n' "${sonniss_refs}" >&2
   exit 1
 fi
 
