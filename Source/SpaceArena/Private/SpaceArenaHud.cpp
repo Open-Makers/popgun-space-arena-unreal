@@ -22,6 +22,7 @@
 #include "SpaceArenaGameMode.h"
 #include "SpaceArenaKeybinds.h"
 #include "SpaceArenaPawn.h"
+#include "SpaceArenaServerRules.h"
 #include "SpaceArenaVisuals.h"
 
 namespace
@@ -949,7 +950,8 @@ namespace
 
 	float ComputeRespawnElapsedSec(float RespawnTimer)
 	{
-		return FMath::Clamp(ASpaceArenaPawn::LocalRespawnDelaySec - RespawnTimer, 0.0f, ASpaceArenaPawn::LocalRespawnDelaySec);
+		const float DelaySec = ASpaceArenaPawn::GetLocalRespawnDelaySec();
+		return FMath::Clamp(DelaySec - RespawnTimer, 0.0f, DelaySec);
 	}
 
 	float ComputeDeathFadeAlpha(float RespawnTimer)
@@ -960,7 +962,8 @@ namespace
 	// Full once the local timer ran out, while the HUD still waits for the server to confirm the respawn.
 	float ComputeRespawnProgress(float RespawnTimer)
 	{
-		return ComputeRespawnElapsedSec(RespawnTimer) / ASpaceArenaPawn::LocalRespawnDelaySec;
+		const float DelaySec = ASpaceArenaPawn::GetLocalRespawnDelaySec();
+		return (DelaySec > 0.0f) ? (ComputeRespawnElapsedSec(RespawnTimer) / DelaySec) : 1.0f;
 	}
 
 	FString FormatRespawnLabel(float RespawnTimer)
@@ -1165,6 +1168,78 @@ void ASpaceArenaHud::DrawHUD()
 	if (Pawn->IsMenuVisible())
 	{
 		if (Pawn->IsTelemetryVisible())
+		{
+			DrawTelemetry(Pawn, Client, SmallFont, S);
+		}
+		return;
+	}
+
+	const bool bMapReady = Client && Client->IsMapReady();
+	const bool bMapError = Client && (Client->HasMapFailed() || (!bMapReady && Pawn->HasMapLoadTimedOut()));
+	const FSpaceServerRules& ServerRules = SpaceArenaServerRules::Get();
+	if (!bMapReady || !ServerRules.bReady)
+	{
+		const bool bShowError = !bMapReady ? bMapError : ServerRules.bHasError;
+		const float SizeX = Canvas->SizeX;
+		const float SizeY = Canvas->SizeY;
+		const float BoxW = 540.0f * S;
+		const float BoxH = bShowError ? (116.0f * S) : (72.0f * S);
+		const float BoxX = (SizeX - BoxW) * 0.5f;
+		const float BoxY = (SizeY - BoxH) * 0.5f;
+		const FLinearColor BorderCol = bShowError
+			? FLinearColor(1.0f, 0.28f, 0.24f, 0.95f)
+			: FLinearColor(0.32f, 0.88f, 0.96f, 0.78f);
+		DrawRect(FLinearColor(0.02f, 0.04f, 0.07f, 0.86f), BoxX, BoxY, BoxW, BoxH);
+		DrawLine(BoxX, BoxY, BoxX + BoxW, BoxY, BorderCol, 2.0f * S);
+		DrawLine(BoxX, BoxY + BoxH, BoxX + BoxW, BoxY + BoxH, BorderCol, 2.0f * S);
+
+		FString Title;
+		FString Detail;
+		if (!bMapReady)
+		{
+			Title = bMapError ? TEXT("MAP LOAD ERROR") : TEXT("LOADING MAP...");
+			if (bMapError)
+			{
+				const FString Status = Client ? Client->GetMapStatusText() : FString();
+				Detail = Status.IsEmpty()
+					? TEXT("map not received — server has no FastDL URL")
+					: Status;
+			}
+		}
+		else
+		{
+			Title = ServerRules.bHasError
+				? TEXT("SERVER RULES ERROR")
+				: TEXT("SYNCING SERVER RULES...");
+			if (ServerRules.bHasError)
+			{
+				Detail = ServerRules.ErrorText.IsEmpty()
+					? TEXT("Server rules not received")
+					: ServerRules.ErrorText;
+			}
+		}
+
+		float TitleW = 0.0f;
+		float TitleH = 0.0f;
+		GetTextSize(Title, TitleW, TitleH, SmallFont, 1.35f * S);
+		const float TitleY = bShowError
+			? (BoxY + 22.0f * S)
+			: (BoxY + (BoxH - TitleH) * 0.5f);
+		DrawText(Title, BorderCol, (SizeX - TitleW) * 0.5f, TitleY, SmallFont, 1.35f * S);
+
+		if (bShowError && !Detail.IsEmpty())
+		{
+			float DetailW = 0.0f;
+			float DetailH = 0.0f;
+			GetTextSize(Detail, DetailW, DetailH, SmallFont, 1.0f * S);
+			DrawText(Detail, FLinearColor(0.95f, 0.90f, 0.90f, 0.95f), (SizeX - DetailW) * 0.5f, BoxY + 66.0f * S, SmallFont, 1.0f * S);
+		}
+
+		if (Pawn->IsControlsOverlayVisible())
+		{
+			DrawControlsOverlay(Pawn, SmallFont);
+		}
+		else if (Pawn->IsTelemetryVisible())
 		{
 			DrawTelemetry(Pawn, Client, SmallFont, S);
 		}
@@ -2074,8 +2149,10 @@ void ASpaceArenaHud::DrawCockpitOverlay(
 			PushUnderstrokedLine(FVector2D(RightEdgeX, RightY + RightClusterH - Chamfer), FVector2D(RightEdgeX - Chamfer, RightY + RightClusterH), 0.70f * S, CyanDim, CyanDim);
 			PushUnderstrokedLine(FVector2D(RightEdgeX - Chamfer, RightY + RightClusterH), FVector2D(RightEdgeX - 42.0f * S, RightY + RightClusterH), 0.70f * S, CyanDim, FLinearColor(0.24f, 0.66f, 0.92f, 0.0f));
 
-			const float ShieldRatio = FMath::Clamp(Pawn->GetDisplayedPlayerShield() / 100.0f, 0.0f, 1.0f);
-			const float HullRatio = FMath::Clamp(Pawn->GetDisplayedPlayerHp() / 100.0f, 0.0f, 1.0f);
+			const float MaxShield = ASpaceArenaPawn::GetMaxShield();
+			const float MaxHull = ASpaceArenaPawn::GetMaxHull();
+			const float ShieldRatio = (MaxShield > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerShield() / MaxShield, 0.0f, 1.0f) : 0.0f;
+			const float HullRatio = (MaxHull > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerHp() / MaxHull, 0.0f, 1.0f) : 0.0f;
 			const FLinearColor ShieldCol = (ShieldRatio > 0.35f)
 				? CyanBright
 				: ((ShieldRatio > 0.15f) ? AmberBright : FLinearColor(1.0f, 0.28f, 0.24f, 0.96f));
@@ -2736,8 +2813,10 @@ void ASpaceArenaHud::DrawCockpitOverlay(
 	DrawRect(DashBg, 0.0f, DashTopY, W, H - DashTopY);
 	DrawLine(0.0f, DashTopY, W, DashTopY, StrutTrim, 2.2f * S);
 
-	const float ShieldRatio = FMath::Clamp(Pawn->GetDisplayedPlayerShield() / 100.0f, 0.0f, 1.0f);
-	const float HullRatio = FMath::Clamp(Pawn->GetDisplayedPlayerHp() / 100.0f, 0.0f, 1.0f);
+	const float MaxShield = ASpaceArenaPawn::GetMaxShield();
+	const float MaxHull = ASpaceArenaPawn::GetMaxHull();
+	const float ShieldRatio = (MaxShield > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerShield() / MaxShield, 0.0f, 1.0f) : 0.0f;
+	const float HullRatio = (MaxHull > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerHp() / MaxHull, 0.0f, 1.0f) : 0.0f;
 
 	auto DrawGaugeText = [&](const FString& Str, const FLinearColor& Col, float Tx, float Ty, float Scale)
 	{
@@ -3016,8 +3095,10 @@ void ASpaceArenaHud::DrawChaseGauges(
 	float S
 )
 {
-	const float ShieldRatio = FMath::Clamp(Pawn->GetDisplayedPlayerShield() / 100.0f, 0.0f, 1.0f);
-	const float HullRatio = FMath::Clamp(Pawn->GetDisplayedPlayerHp() / 100.0f, 0.0f, 1.0f);
+	const float MaxShield = ASpaceArenaPawn::GetMaxShield();
+	const float MaxHull = ASpaceArenaPawn::GetMaxHull();
+	const float ShieldRatio = (MaxShield > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerShield() / MaxShield, 0.0f, 1.0f) : 0.0f;
+	const float HullRatio = (MaxHull > 0.0f) ? FMath::Clamp(Pawn->GetDisplayedPlayerHp() / MaxHull, 0.0f, 1.0f) : 0.0f;
 
 	auto DrawGaugeText = [&](const FString& Str, const FLinearColor& Col, float Tx, float Ty, float Scale)
 	{
@@ -5627,8 +5708,10 @@ void ASpaceArenaHud::DrawCarrierAssaultFlightHud(
 	// -------------------------------------------------------------------------
 	const float RingCy = Cy + 162.0f * S;
 	const float RingR = 44.0f * S;
-	const float ShieldPct = FMath::Clamp(Pawn->GetDisplayedPlayerShield(), 0.0f, 100.0f);
-	const float HullPct = FMath::Clamp(Pawn->GetDisplayedPlayerHp(), 0.0f, 100.0f);
+	const float MaxShield = ASpaceArenaPawn::GetMaxShield();
+	const float MaxHull = ASpaceArenaPawn::GetMaxHull();
+	const float ShieldPct = (MaxShield > 0.0f) ? FMath::Clamp((Pawn->GetDisplayedPlayerShield() / MaxShield) * 100.0f, 0.0f, 100.0f) : 0.0f;
+	const float HullPct = (MaxHull > 0.0f) ? FMath::Clamp((Pawn->GetDisplayedPlayerHp() / MaxHull) * 100.0f, 0.0f, 100.0f) : 0.0f;
 	const bool bHullCrit = (HullPct <= 35.0f);
 
 	float Quads[4] = { ShieldPct * 0.01f, ShieldPct * 0.01f, ShieldPct * 0.01f, ShieldPct * 0.01f };
@@ -5797,7 +5880,10 @@ void ASpaceArenaHud::DrawCarrierAssaultFlightHud(
 		const float FilledTopY = LadderTopY + LadderH * (1.0f - Throttle);
 		const float SweetBottomY = LadderTopY + LadderH * (1.0f - 0.50f);
 		const float SweetTopY = LadderTopY + LadderH * (1.0f - 0.70f);
-		const float SpeedFrac = (Pawn->GetLocalVelocityCm().Size() * 0.01f) / 130.0f;
+		const float CruiseMaxMps = SpaceArenaServerRules::Get().MaxSpeedMps;
+		const float SpeedFrac = (CruiseMaxMps > 0.0f)
+			? ((Pawn->GetLocalVelocityCm().Size() * 0.01f) / CruiseMaxMps)
+			: 0.0f;
 		const bool bInSweetSpot = !Pawn->IsBoosting() && SpeedFrac >= 0.50f && SpeedFrac <= 0.70f;
 		const FLinearColor SweetBandCol = bInSweetSpot
 			? FLinearColor(0.24f, 0.96f, 0.56f, 0.42f)
@@ -6261,10 +6347,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FSpaceArenaHudDeathAndAlertLayoutTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
-	const float Delay = ASpaceArenaPawn::LocalRespawnDelaySec;
+	const SpaceArenaServerRules::FScopedTestOverride RulesScope(SpaceArenaServerRules::MakeTestCarriersRules());
+	const float Delay = ASpaceArenaPawn::GetLocalRespawnDelaySec();
 
 	// Respawn countdown: normalized over the shared delay, never shows 0.0s, full bar while awaiting the server
-	TestEqual(TEXT("Fresh death label"), FormatRespawnLabel(Delay), FString(TEXT("RESPAWN IN 3.5s")));
+	TestEqual(TEXT("Fresh death label"), FormatRespawnLabel(Delay), FString(TEXT("RESPAWN IN 4.0s")));
 	TestEqual(TEXT("Sub-tenth remainder rounds up"), FormatRespawnLabel(0.04f), FString(TEXT("RESPAWN IN 0.1s")));
 	TestEqual(TEXT("Expired timer waits for server"), FormatRespawnLabel(0.0f), FString(TEXT("RESPAWNING")));
 	TestEqual(TEXT("Progress starts empty"), ComputeRespawnProgress(Delay), 0.0f);

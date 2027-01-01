@@ -7,6 +7,7 @@
 #include "PopgunClientComponent.h"
 #include "SpaceArenaAudio.h"
 #include "SpaceArenaGameMode.h"
+#include "SpaceArenaServerRules.h"
 #include "SpaceArenaVisuals.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -16,7 +17,7 @@ namespace
 {
 	// FreeSpace 2 weapon & combat constants
 	constexpr float LaserBaseSpeedCm = 95000.0f;       // 950 m/s
-	constexpr float CarriersLaserRangeCm = 80000.0f;   // 800 m matching server carriers hitscan laser range
+	inline float GetCarriersLaserRangeCm() { return SpaceArenaServerRules::Get().LaserRangeCm; }
 	constexpr float LaserLifetimeSec = 0.90f;
 	constexpr float LaserFireIntervalSec = 0.14f;
 	constexpr float LaserDefaultConvCm = 45000.0f;     // 450 m default convergence
@@ -27,9 +28,9 @@ namespace
 	constexpr float ShieldRegenDelaySec = 2.0f;
 
 	constexpr float TargetSensorRangeCm = 1200000.0f;  // 12000 m full-arena target selection range
-	constexpr float MissileSpeedCm = 42000.0f;         // 420 m/s (arena)
-	constexpr float CarriersMissileSpeedCm = 32000.0f; // 320 m/s (carriers server-aligned)
-	constexpr float MissileLifetimeSec = 6.0f;
+	constexpr float MissileSpeedCm = 42000.0f;         // 420 m/s (legacy arena)
+	inline float GetCarriersMissileSpeedCm() { return SpaceArenaServerRules::Get().MissileSpeedCm; }
+	inline float GetMissileLifetimeSec() { return SpaceArenaServerRules::Get().MissileLifetimeSec; }
 	constexpr float MissileLockTimeSec = 1.15f;
 	constexpr float MissileLockWindowSec = 3.0f;       // Fixed firing opportunity window once locked
 	constexpr float MissileLockMinRangeCm = 400.0f;    // > 4 m minimum lock distance
@@ -38,9 +39,9 @@ namespace
 	constexpr float CarriersFighterLockHoldCos = 0.9335804f; // cos(21 deg) +3 deg hold hysteresis on Carriers
 	constexpr float CarriersTorpedoLockHoldCos = 0.7660444f; // cos(40 deg) ~3.1 deg hold hysteresis on Carriers
 	constexpr float MissileCooldownSec = 0.90f;
-	// Server 1.5s + 2 ticks (30 Hz) so the client never counts a shot the server drops.
-	constexpr float CarriersMissileCooldownSec = 1.50f + (2.0f / 30.0f);
-	constexpr float MissileRegenSec = 8.0f;
+	// 2 ticks (30 Hz) client margin so the client never counts a shot the server drops.
+	constexpr float CarriersMissileCooldownClientMarginSec = 2.0f / 30.0f;
+	inline float GetCarriersMissileCooldownSec() { return SpaceArenaServerRules::Get().MissileCooldownSec + CarriersMissileCooldownClientMarginSec; }
 	constexpr float MissileDetonateCm = 900.0f;
 	constexpr float MissileDamage = 80.0f;
 
@@ -138,7 +139,7 @@ namespace
 	{
 		if (bSubsystem)
 		{
-			return bAlreadyLocked ? CarriersTorpedoLockHoldCos : SpaceArenaAssault::TorpedoLockCos;
+			return bAlreadyLocked ? CarriersTorpedoLockHoldCos : SpaceArenaAssault::TorpedoLockCos();
 		}
 		return bAlreadyLocked ? CarriersFighterLockHoldCos : MissileLockCos;
 	}
@@ -561,7 +562,7 @@ FVector ASpaceArenaPawn::GetAimConvergenceWorld(float* OutAimRangeCm, bool* bOut
 					{
 						const FVector MuzzleToTarget = TargetPos - MuzzleOrigin;
 						const float DistCm = MuzzleToTarget.Size();
-						if (DistCm >= 300.0f && DistCm <= CarriersLaserRangeCm)
+						if (DistCm >= 300.0f && DistCm <= GetCarriersLaserRangeCm())
 						{
 							const FVector ToTargetDir = MuzzleToTarget / DistCm;
 							const float ServerGimbalCos = FMath::Cos(FMath::DegreesToRadians(26.0f));
@@ -597,7 +598,8 @@ FVector ASpaceArenaPawn::GetAimConvergenceWorld(float* OutAimRangeCm, bool* bOut
 			}
 		}
 
-		float BestHitDistCm = CarriersLaserRangeCm;
+		const float CarriersLaserRange = GetCarriersLaserRangeCm();
+		float BestHitDistCm = CarriersLaserRange;
 		bool bHasRayHit = false;
 
 		for (const TPair<int64, FRemoteShipState>& Entry : RemoteShips)
@@ -657,8 +659,8 @@ FVector ASpaceArenaPawn::GetAimConvergenceWorld(float* OutAimRangeCm, bool* bOut
 		}
 
 		const float AimRangeCm = bHasRayHit
-			? FMath::Clamp(BestHitDistCm, 300.0f, CarriersLaserRangeCm)
-			: CarriersLaserRangeCm;
+			? FMath::Clamp(BestHitDistCm, 300.0f, CarriersLaserRange)
+			: CarriersLaserRange;
 		if (OutAimRangeCm)
 		{
 			*OutAimRangeCm = AimRangeCm;
@@ -1055,7 +1057,7 @@ void ASpaceArenaPawn::SpawnLaserBolt(
 	Bolt.bFromPlayer = bFromPlayer;
 	const float BoltSpeedCm = FMath::Max(VelocityCm.Size(), 1.0f);
 	Bolt.RemainingTime = IsCarriersAssault()
-		? FMath::Min(LaserLifetimeSec, CarriersLaserRangeCm / BoltSpeedCm)
+		? FMath::Min(LaserLifetimeSec, GetCarriersLaserRangeCm() / BoltSpeedCm)
 		: LaserLifetimeSec;
 	ActiveBolts.Add(Bolt);
 }
@@ -1352,7 +1354,7 @@ void ASpaceArenaPawn::TriggerLocalDeath(const FVector& ExplosionPosCm)
 	bLocalDead = true;
 	ClientPlayerHp = 0.0f;
 	ClientPlayerShield = 0.0f;
-	RespawnTimer = LocalRespawnDelaySec;
+	RespawnTimer = GetLocalRespawnDelaySec();
 	++Deaths;
 	DamageFlashAlpha = 1.0f;
 	CameraShake = 1.0f;
@@ -1676,7 +1678,7 @@ bool ASpaceArenaPawn::IsSelectedTargetMissileLockEligible() const
 			AimDir,
 			TargetPos,
 			TargetState->Team,
-			SpaceArenaAssault::TorpedoLockRangeCm,
+			SpaceArenaAssault::TorpedoLockRangeCm(),
 			GetCarriersMissileLockMinCos(true, bAlreadyLocked),
 			[this](const FVector& Point) -> bool
 			{
@@ -1690,7 +1692,7 @@ bool ASpaceArenaPawn::IsSelectedTargetMissileLockEligible() const
 			LocalPos,
 			SafeUnitDir(GetGimbalAimDirWorld(), ShipQuat.GetForwardVector()),
 			TargetPos,
-			bSubsystem ? SpaceArenaAssault::TorpedoLockRangeCm : SpaceArenaAssault::CarriersMissileLockRangeCm,
+			bSubsystem ? SpaceArenaAssault::TorpedoLockRangeCm() : SpaceArenaAssault::CarriersMissileLockRangeCm(),
 			GetCarriersMissileLockMinCos(bSubsystem, bAlreadyLocked))
 		: EvaluateMissileLockGeometry(
 			LocalPos,
@@ -1774,24 +1776,7 @@ void ASpaceArenaPawn::UpdateMissileLockAndRack(float DeltaSeconds)
 	LastMissileLockUpdateFrame = GFrameCounter;
 	LastMissileLockWorldTimeSec = (World && FMath::IsFinite(World->GetTimeSeconds())) ? World->GetTimeSeconds() : -1.0;
 
-	// Regenerate regular homing missile rack on non-Carriers maps; Carriers refills missiles + torpedoes in the resupply zone.
 	const bool bCarriersMode = IsCarriersAssault();
-	if (!bCarriersMode && MissileAmmo < MaxMissiles)
-	{
-		MissileRegenTimer += SafeDt;
-		MissileRegenProgress = FMath::Clamp(MissileRegenTimer / MissileRegenSec, 0.0f, 1.0f);
-		if (MissileRegenTimer >= MissileRegenSec)
-		{
-			MissileRegenTimer = 0.0f;
-			MissileRegenProgress = 0.0f;
-			MissileAmmo = FMath::Min(MaxMissiles, MissileAmmo + 1);
-		}
-	}
-	else
-	{
-		MissileRegenTimer = 0.0f;
-		MissileRegenProgress = 0.0f;
-	}
 
 	// Validate existing target; clear ONLY if player died, target died/friendly/gone, or beyond full-arena sensor range
 	const FVector LocalPos = GetActorLocation();
@@ -1927,7 +1912,7 @@ void ASpaceArenaPawn::UpdateMissileLockAndRack(float DeltaSeconds)
 					GimbalDir,
 					EnemyPos,
 					Entry.Value.Team,
-					SpaceArenaAssault::TorpedoLockRangeCm,
+					SpaceArenaAssault::TorpedoLockRangeCm(),
 					BestReticleDot,
 					[this](const FVector& Point) -> bool
 					{
@@ -1949,8 +1934,8 @@ void ASpaceArenaPawn::UpdateMissileLockAndRack(float DeltaSeconds)
 			const float Dist = ToEnemy.Size();
 			const bool bSub = SpaceArenaAssault::IsSubsystem(Entry.Value.EntityKind);
 			const float MaxRange = bSub
-				? SpaceArenaAssault::TorpedoLockRangeCm
-				: (bCarriersMode ? SpaceArenaAssault::CarriersMissileLockRangeCm : MissileLockMaxRangeCm);
+				? SpaceArenaAssault::TorpedoLockRangeCm()
+				: (bCarriersMode ? SpaceArenaAssault::CarriersMissileLockRangeCm() : MissileLockMaxRangeCm);
 			if (Dist < 10.0f || Dist > MaxRange)
 			{
 				continue;
@@ -2113,7 +2098,7 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 				AimDir,
 				ChosenAimPoint,
 				Locked->Team,
-				SpaceArenaAssault::TorpedoLockRangeCm,
+				SpaceArenaAssault::TorpedoLockRangeCm(),
 				GetCarriersMissileLockMinCos(true, true),
 				[this](const FVector& Point) -> bool
 				{
@@ -2147,9 +2132,8 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 				return;
 			}
 
-			// Server replicates the real 85 m/s torpedo (no local phantom actor); keep lock steady after firing.
-			TorpedoAmmo = FMath::Max(0, TorpedoAmmo - 1);
-			TorpedoCooldown = SpaceArenaAssault::TorpedoCooldownSec;
+			// Server replicates the real torpedo and owns ammo; keep lock steady after firing.
+			TorpedoCooldown = SpaceArenaAssault::TorpedoCooldownSec();
 			LatchedTorpedoAimWorld = ChosenAimPoint;
 			LatchedTorpedoAimTimerSec = SpaceArenaAssault::TorpedoAimLatchSec;
 			LatchedMissileTargetOwnerId = 0;
@@ -2195,9 +2179,8 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 
 		EnsureCombatMaterials();
 
-		// Latch aim and target owner id across the 20 Hz send window; keep lock steady after firing.
-		MissileAmmo = FMath::Max(0, MissileAmmo - 1);
-		MissileCooldown = CarriersMissileCooldownSec;
+		// Latch aim and target owner id across the 20 Hz send window; server owns ammo.
+		MissileCooldown = GetCarriersMissileCooldownSec();
 		LatchedTorpedoAimWorld = ChosenAimPoint;
 		LatchedTorpedoAimTimerSec = SpaceArenaAssault::TorpedoAimLatchSec;
 		LatchedMissileTargetOwnerId = static_cast<int32>(FMath::Max<int64>(0, Locked->OwnerId));
@@ -2205,7 +2188,7 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 		LastPlayerOrdnanceFireWorldTimeSec = World->GetTimeSeconds();
 		bMissileQueuedThisTick = true;
 
-		const FVector InitVel = LaunchDir * CarriersMissileSpeedCm;
+		const FVector InitVel = LaunchDir * GetCarriersMissileSpeedCm();
 
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -2231,7 +2214,7 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 			State.PositionCm = SpawnPos;
 			State.VelocityCm = InitVel;
 			State.TargetEntityId = LockedTargetId;
-			State.RemainingTime = MissileLifetimeSec;
+			State.RemainingTime = GetMissileLifetimeSec();
 			ActiveMissiles.Add(State);
 		}
 
@@ -2277,7 +2260,6 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 
 	EnsureCombatMaterials();
 
-	MissileAmmo = FMath::Max(0, MissileAmmo - 1);
 	MissileCooldown = MissileCooldownSec;
 	bMissileQueuedThisTick = true;
 
@@ -2307,7 +2289,7 @@ void ASpaceArenaPawn::TryFireHomingMissile()
 		State.PositionCm = SpawnPos;
 		State.VelocityCm = InitVel;
 		State.TargetEntityId = LockedTargetId;
-		State.RemainingTime = MissileLifetimeSec;
+		State.RemainingTime = GetMissileLifetimeSec();
 		ActiveMissiles.Add(State);
 	}
 
@@ -2323,7 +2305,7 @@ void ASpaceArenaPawn::UpdateHomingMissiles(float DeltaSeconds)
 	UWorld* World = GetWorld();
 	const ASpaceArenaGameMode* GameMode = World ? Cast<ASpaceArenaGameMode>(World->GetAuthGameMode()) : nullptr;
 	USpaceArenaAudioSubsystem* Audio = World ? USpaceArenaAudioSubsystem::Get(World) : nullptr;
-	const float EffectiveMissileSpeedCm = IsCarriersAssault() ? CarriersMissileSpeedCm : MissileSpeedCm;
+	const float EffectiveMissileSpeedCm = IsCarriersAssault() ? GetCarriersMissileSpeedCm() : MissileSpeedCm;
 
 	for (int32 Index = ActiveMissiles.Num() - 1; Index >= 0; --Index)
 	{
@@ -2715,7 +2697,7 @@ struct FSpaceArenaMissileLockTestAccess
 		Pawn->bHasLocalPosition = true;
 		Pawn->ShipQuat = FQuat::Identity;
 		Pawn->bMatchTargetSpeed = true;
-		Pawn->MissileAmmo = ASpaceArenaPawn::MaxMissiles;
+		Pawn->MissileAmmo = SpaceArenaServerRules::Get().MaxMissiles;
 		Pawn->MissileCooldown = 0.0f;
 		Pawn->bMissileQueuedThisTick = false;
 
@@ -2812,6 +2794,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
+	const SpaceArenaServerRules::FScopedTestOverride RulesScope(SpaceArenaServerRules::MakeTestCarriersRules());
 	const FVector Origin = FVector::ZeroVector;
 	const FVector Fwd = FVector::ForwardVector;
 
@@ -2888,15 +2871,15 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 	// Carriers gimbal-aligned angle hysteresis (fighter: 18 deg acquire / 21 deg hold; subsystem: ~36.9 deg acquire / 40 deg hold)
 	const FVector FighterAt19Deg = FRotator(0.0, 19.5, 0.0).RotateVector(Fwd) * 20000.0;
 	const FVector FighterAt23Deg = FRotator(0.0, 23.0, 0.0).RotateVector(Fwd) * 20000.0;
-	TestFalse(TEXT("Carriers fighter cannot acquire at 19.5 deg"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt19Deg, SpaceArenaAssault::CarriersMissileLockRangeCm, GetCarriersMissileLockMinCos(false, false)));
-	TestTrue(TEXT("Carriers fighter holds lock at 19.5 deg via hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt19Deg, SpaceArenaAssault::CarriersMissileLockRangeCm, GetCarriersMissileLockMinCos(false, true)));
-	TestFalse(TEXT("Carriers fighter breaks lock at 23 deg past hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt23Deg, SpaceArenaAssault::CarriersMissileLockRangeCm, GetCarriersMissileLockMinCos(false, true)));
+	TestFalse(TEXT("Carriers fighter cannot acquire at 19.5 deg"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt19Deg, SpaceArenaAssault::CarriersMissileLockRangeCm(), GetCarriersMissileLockMinCos(false, false)));
+	TestTrue(TEXT("Carriers fighter holds lock at 19.5 deg via hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt19Deg, SpaceArenaAssault::CarriersMissileLockRangeCm(), GetCarriersMissileLockMinCos(false, true)));
+	TestFalse(TEXT("Carriers fighter breaks lock at 23 deg past hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, FighterAt23Deg, SpaceArenaAssault::CarriersMissileLockRangeCm(), GetCarriersMissileLockMinCos(false, true)));
 
 	const FVector SubAt38Deg = FRotator(0.0, 38.5, 0.0).RotateVector(Fwd) * 30000.0;
 	const FVector SubAt42Deg = FRotator(0.0, 42.0, 0.0).RotateVector(Fwd) * 30000.0;
-	TestFalse(TEXT("Carriers subsystem cannot acquire at 38.5 deg"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt38Deg, SpaceArenaAssault::TorpedoLockRangeCm, GetCarriersMissileLockMinCos(true, false)));
-	TestTrue(TEXT("Carriers subsystem holds lock at 38.5 deg via hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt38Deg, SpaceArenaAssault::TorpedoLockRangeCm, GetCarriersMissileLockMinCos(true, true)));
-	TestFalse(TEXT("Carriers subsystem breaks lock at 42 deg past hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt42Deg, SpaceArenaAssault::TorpedoLockRangeCm, GetCarriersMissileLockMinCos(true, true)));
+	TestFalse(TEXT("Carriers subsystem cannot acquire at 38.5 deg"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt38Deg, SpaceArenaAssault::TorpedoLockRangeCm(), GetCarriersMissileLockMinCos(true, false)));
+	TestTrue(TEXT("Carriers subsystem holds lock at 38.5 deg via hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt38Deg, SpaceArenaAssault::TorpedoLockRangeCm(), GetCarriersMissileLockMinCos(true, true)));
+	TestFalse(TEXT("Carriers subsystem breaks lock at 42 deg past hysteresis"), EvaluateMissileLockGeometry(Origin, Fwd, SubAt42Deg, SpaceArenaAssault::TorpedoLockRangeCm(), GetCarriersMissileLockMinCos(true, true)));
 
 	// Independent reticle raycast: aiming at ShieldGen intersects ShieldGen and misses adjacent Core
 	const FVector GenPos(20000.0, 6000.0, 0.0);
@@ -2904,8 +2887,8 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 	const FVector ReticleDir = (GenPos - Origin).GetSafeNormal();
 	float GenHitT = 0.0f;
 	float CoreHitT = 0.0f;
-	TestTrue(TEXT("Independent reticle ray hits aimed ShieldGen"), RaySphereEntryCm(Origin, ReticleDir, CarriersLaserRangeCm, GenPos, SpaceArenaAssault::HitRadiusCm(SpaceArenaAssault::ShieldGen), GenHitT));
-	TestFalse(TEXT("Independent reticle ray does not snap onto adjacent Core"), RaySphereEntryCm(Origin, ReticleDir, CarriersLaserRangeCm, CorePos, SpaceArenaAssault::HitRadiusCm(SpaceArenaAssault::Core), CoreHitT));
+	TestTrue(TEXT("Independent reticle ray hits aimed ShieldGen"), RaySphereEntryCm(Origin, ReticleDir, GetCarriersLaserRangeCm(), GenPos, SpaceArenaAssault::HitRadiusCm(SpaceArenaAssault::ShieldGen), GenHitT));
+	TestFalse(TEXT("Independent reticle ray does not snap onto adjacent Core"), RaySphereEntryCm(Origin, ReticleDir, GetCarriersLaserRangeCm(), CorePos, SpaceArenaAssault::HitRadiusCm(SpaceArenaAssault::Core), CoreHitT));
 
 	// Laser reticle excludes internal Core and HullSurface spheres, includes outer Engine subsystem
 	TestFalse(TEXT("Laser reticle skips internal Core sphere"), ShouldReticleRayTestShipSphere(SpaceArenaAssault::Core));
@@ -2947,11 +2930,11 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 		Fwd,
 		DistantCorePos,
 		2,
-		SpaceArenaAssault::TorpedoLockRangeCm,
+		SpaceArenaAssault::TorpedoLockRangeCm(),
 		GetCarriersMissileLockMinCos(true, false),
 		[&](const FVector&, const FVector& End, FVector& OutHit, int32& OutTeam)
 		{
-			if (End.X <= SpaceArenaAssault::TorpedoLockRangeCm + 1.0)
+			if (End.X <= SpaceArenaAssault::TorpedoLockRangeCm() + 1.0)
 			{
 				OutHit = EnemyBowHit;
 				OutTeam = 2;
@@ -2969,7 +2952,7 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 		Fwd,
 		DistantCorePos,
 		2,
-		SpaceArenaAssault::TorpedoLockRangeCm,
+		SpaceArenaAssault::TorpedoLockRangeCm(),
 		GetCarriersMissileLockMinCos(true, false),
 		[&](const FVector&, const FVector&, FVector& OutHit, int32& OutTeam)
 		{
@@ -2986,7 +2969,7 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 		Fwd,
 		DistantCorePos,
 		2,
-		SpaceArenaAssault::TorpedoLockRangeCm,
+		SpaceArenaAssault::TorpedoLockRangeCm(),
 		GetCarriersMissileLockMinCos(true, false),
 		[&](const FVector&, const FVector&, FVector& OutHit, int32& OutTeam)
 		{
@@ -3003,7 +2986,7 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 		Fwd,
 		DistantCorePos,
 		2,
-		SpaceArenaAssault::TorpedoLockRangeCm,
+		SpaceArenaAssault::TorpedoLockRangeCm(),
 		GetCarriersMissileLockMinCos(true, false),
 		[&](const FVector&, const FVector&, FVector& OutHit, int32& OutTeam)
 		{
@@ -3022,7 +3005,7 @@ bool FSpaceArenaMissileLockRulesTest::RunTest(const FString& Parameters)
 		OffHullAim,
 		DistantCorePos,
 		2,
-		SpaceArenaAssault::TorpedoLockRangeCm,
+		SpaceArenaAssault::TorpedoLockRangeCm(),
 		GetCarriersMissileLockMinCos(true, true),
 		[&](const FVector&, const FVector& End, FVector& OutHit, int32& OutTeam)
 		{
@@ -3051,6 +3034,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FSpaceArenaMissileLockPawnStaleFireTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
+	const SpaceArenaServerRules::FScopedTestOverride RulesScope(SpaceArenaServerRules::MakeTestCarriersRules());
 	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
 	if (!TestNotNull(TEXT("Transient UWorld created"), TestWorld))
 	{
@@ -3108,7 +3092,7 @@ bool FSpaceArenaMissileLockPawnStaleFireTest::RunTest(const FString& Parameters)
 
 	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
 	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
-	TestEqual(TEXT("Valid fire consumes 1 missile"), Pawn->GetMissileAmmo(), AmmoBeforeStale - 1);
+	TestEqual(TEXT("Valid fire leaves server-authoritative ammo unchanged locally"), Pawn->GetMissileAmmo(), AmmoBeforeStale);
 	TestTrue(TEXT("Valid fire queues network input"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
 	TestTrue(TEXT("Valid fire does not refresh lock window"), FMath::IsNearlyEqual(Pawn->GetMissileLockRemainingSeconds(), RemainingBeforeFire, 1e-3f));
 	if (TestEqual(TEXT("Valid fire spawns 1 local missile"), FSpaceArenaMissileLockTestAccess::ActiveMissileCount(Pawn), 1))
@@ -3120,7 +3104,6 @@ bool FSpaceArenaMissileLockPawnStaleFireTest::RunTest(const FString& Parameters)
 	// Cooldown blocks immediate second shot inside window
 	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
 	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
-	TestEqual(TEXT("Cooldown prevents second shot"), Pawn->GetMissileAmmo(), AmmoBeforeStale - 1);
 	TestFalse(TEXT("Cooldown prevents queued input"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
 
 	// Clamped 0.1s simulation step cannot extend the 3.0s deadline during a long hitch
@@ -3134,7 +3117,6 @@ bool FSpaceArenaMissileLockPawnStaleFireTest::RunTest(const FString& Parameters)
 	FSpaceArenaMissileLockTestAccess::SetRemainingAndStaleFrame(Pawn, 0.5f);
 	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
 	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
-	TestEqual(TEXT("Hitch-expired fire does not consume ammo"), Pawn->GetMissileAmmo(), AmmoBeforeStale - 1);
 	TestFalse(TEXT("Hitch-expired fire does not queue input"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
 	TestEqual(TEXT("Hitch-expired fire does not spawn local missile"), FSpaceArenaMissileLockTestAccess::ActiveMissileCount(Pawn), 1);
 	TestFalse(TEXT("Hitch-expired fire clears lock"), Pawn->IsMissileLocked());
@@ -3147,7 +3129,6 @@ bool FSpaceArenaMissileLockPawnStaleFireTest::RunTest(const FString& Parameters)
 	FSpaceArenaMissileLockTestAccess::SimulateSkippedFrames(Pawn, 3);
 	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
 	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
-	TestEqual(TEXT("Skipped-interval fire does not consume ammo"), Pawn->GetMissileAmmo(), AmmoBeforeStale - 1);
 	TestFalse(TEXT("Skipped-interval fire does not queue input"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
 	TestEqual(TEXT("Skipped-interval fire does not spawn local missile"), FSpaceArenaMissileLockTestAccess::ActiveMissileCount(Pawn), 1);
 	TestFalse(TEXT("Skipped-interval fire clears lock"), Pawn->IsMissileLocked());
@@ -3216,6 +3197,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FSpaceArenaCarriersSecondaryWeaponsTest::RunTest(const FString& Parameters)
 {
 	(void)Parameters;
+	const SpaceArenaServerRules::FScopedTestOverride RulesScope(SpaceArenaServerRules::MakeTestCarriersRules());
 	UWorld* TestWorld = UWorld::CreateWorld(EWorldType::Game, false);
 	if (!TestNotNull(TEXT("Created test world"), TestWorld))
 	{
@@ -3263,15 +3245,15 @@ bool FSpaceArenaCarriersSecondaryWeaponsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Non-carriers wheel keeps Missile selected"),
 		Pawn->GetSelectedSecondary(), ESecondary::Missile);
 
-	// 2. Non-carriers still regenerates missiles.
+	// 2. Client never regenerates missiles locally (ammo is server-authoritative).
 	FSpaceArenaMissileLockTestAccess::SetMissileAmmo(Pawn, 5);
 	for (int32 i = 0; i < 85; ++i)
 	{
 		FSpaceArenaMissileLockTestAccess::StepRack(Pawn, 0.1f);
 	}
-	TestEqual(TEXT("Non-carriers regenerates missile after 8s"), Pawn->GetMissileAmmo(), 6);
+	TestEqual(TEXT("Client does not locally regenerate missiles"), Pawn->GetMissileAmmo(), 5);
 
-	// 3. Carriers mode: no missile regen over 10+ seconds.
+	// 3. Carriers mode: no local missile regen over 10+ seconds.
 	FSpaceArenaMissileLockTestAccess::SetCarriersAssault(Pawn, true, 1);
 	FSpaceArenaMissileLockTestAccess::SetMissileAmmo(Pawn, 4);
 	for (int32 i = 0; i < 120; ++i)
@@ -3280,14 +3262,14 @@ bool FSpaceArenaCarriersSecondaryWeaponsTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Carriers mode does not regenerate missiles"), Pawn->GetMissileAmmo(), 4);
 
-	// 4. Carriers resupply zone refills missiles + torpedoes without resetting missile cooldown.
+	// 4. Carriers resupply zone leaves server-authoritative ammo untouched locally and preserves missile cooldown.
 	Pawn->SetActorLocation(SpaceArenaAssault::CarrierOriginCm(1) + FVector(-46500.0, -24400.0, -2700.0));
 	FSpaceArenaMissileLockTestAccess::SetMissileAmmo(Pawn, 3);
 	FSpaceArenaMissileLockTestAccess::SetTorpedoAmmo(Pawn, 2);
 	FSpaceArenaMissileLockTestAccess::SetMissileCooldown(Pawn, 1.25f);
 	FSpaceArenaMissileLockTestAccess::StepAssault(Pawn, 0.1f);
-	TestEqual(TEXT("Resupply zone refills missiles to MaxMissiles (8)"), Pawn->GetMissileAmmo(), Pawn->GetMaxMissiles());
-	TestEqual(TEXT("Resupply zone refills torpedoes to MaxTorpedoes (6)"), Pawn->GetTorpedoAmmo(), SpaceArenaAssault::MaxTorpedoes);
+	TestEqual(TEXT("Resupply zone does not mutate missiles locally"), Pawn->GetMissileAmmo(), 3);
+	TestEqual(TEXT("Resupply zone does not mutate torpedoes locally"), Pawn->GetTorpedoAmmo(), 2);
 	TestTrue(TEXT("Resupply zone does not reset missile cooldown"),
 		FMath::IsNearlyEqual(FSpaceArenaMissileLockTestAccess::GetMissileCooldown(Pawn), 1.25f, 1e-3f));
 
@@ -3327,9 +3309,17 @@ bool FSpaceArenaCarriersSecondaryWeaponsTest::RunTest(const FString& Parameters)
 	const int32 AmmoBeforeFire = Pawn->GetMissileAmmo();
 	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
 	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
-	TestEqual(TEXT("Carriers missile fire consumes 1 missile"), Pawn->GetMissileAmmo(), AmmoBeforeFire - 1);
-	TestTrue(TEXT("Carriers missile cooldown is 1.5s + 2 ticks"),
-		FMath::IsNearlyEqual(FSpaceArenaMissileLockTestAccess::GetMissileCooldown(Pawn), CarriersMissileCooldownSec, 1e-3f));
+	TestTrue(TEXT("Carriers missile fire queues network input"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
+	TestEqual(TEXT("Carriers missile fire leaves server-authoritative ammo unchanged locally"), Pawn->GetMissileAmmo(), AmmoBeforeFire);
+	TestTrue(TEXT("Carriers missile cooldown is server cooldown + 2 ticks"),
+		FMath::IsNearlyEqual(FSpaceArenaMissileLockTestAccess::GetMissileCooldown(Pawn), GetCarriersMissileCooldownSec(), 1e-3f));
+
+	// Zero server ammo gates firing.
+	FSpaceArenaMissileLockTestAccess::SetMissileCooldown(Pawn, 0.0f);
+	FSpaceArenaMissileLockTestAccess::SetMissileAmmo(Pawn, 0);
+	FSpaceArenaMissileLockTestAccess::ClearQueuedInput(Pawn);
+	FSpaceArenaMissileLockTestAccess::Fire(Pawn);
+	TestFalse(TEXT("Zero server missile ammo blocks firing"), FSpaceArenaMissileLockTestAccess::IsMissileQueued(Pawn));
 
 	// Mid-latch: toggle wheel to Torpedo AND mark fighter dead; latched wire target must remain FighterOwnerId.
 	FSpaceArenaMissileLockTestAccess::WheelInput(Pawn, true);
