@@ -6,3 +6,4 @@ Plugins/PopgunSDK/
 .vs/
 .idea/
 .DS_Store
+__pycache__/

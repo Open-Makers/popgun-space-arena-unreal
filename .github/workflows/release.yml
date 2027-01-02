@@ -1,0 +1,317 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (vX.Y.Z); must exist on or be created at main HEAD"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-cache:
+    name: Verify Build Cache & Tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
+      cache_tag: ${{ steps.meta.outputs.cache_tag }}
+      macos_asset: ${{ steps.meta.outputs.macos_asset }}
+      macos_sha256: ${{ steps.meta.outputs.macos_sha256 }}
+      godot_assets_sha: ${{ steps.meta.outputs.godot_assets_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag, main ancestry & build-cache.json
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${REF_NAME}"
+          fi
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'error: invalid release tag: %s (expected vX.Y.Z)\n' "${TAG}" >&2
+            exit 1
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TARGET_SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+            git checkout --detach "${TARGET_SHA}"
+          else
+            if [[ "${EVENT_NAME}" != "workflow_dispatch" ]]; then
+              printf 'error: tag %s not found\n' "${TAG}" >&2
+              exit 1
+            fi
+            TARGET_SHA="$(git rev-parse HEAD)"
+          fi
+
+          git fetch --no-tags --depth=100 origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${TARGET_SHA}" origin/main; then
+            printf 'error: release commit %s is not an ancestor of origin/main\n' "${TARGET_SHA}" >&2
+            exit 1
+          fi
+
+          [[ -f build-cache.json ]] || { printf 'error: missing build-cache.json (run ./scripts/build-raw.sh first)\n' >&2; exit 1; }
+          actual_tree_sha="$(./scripts/source-tree-sha.sh)"
+
+          GODOT_SHA="$(tr -d '[:space:]' < .popgun-godot-assets-sha)"
+          [[ "${GODOT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { printf 'error: invalid .popgun-godot-assets-sha\n' >&2; exit 1; }
+
+          python3 - build-cache.json "${actual_tree_sha}" "${GITHUB_OUTPUT}" "${TAG}" "${TARGET_SHA}" "${GODOT_SHA}" <<'PY'
+          import json, re, sys
+          cache_path, actual_sha, out_path, tag, target_sha, godot_sha = sys.argv[1:7]
+          data = json.load(open(cache_path, encoding="utf-8"))
+          cached_sha = data.get("source_tree_sha256", "")
+          if cached_sha != actual_sha:
+              raise SystemExit(
+                  f"error: build-cache.json stale\n  cached: {cached_sha}\n  actual: {actual_sha}\n"
+                  "Run ./scripts/build-raw.sh locally and commit build-cache.json."
+              )
+          cache_tag = data.get("cache_release_tag", "")
+          if not re.fullmatch(r"[A-Za-z0-9._-]+", cache_tag):
+              raise SystemExit(f"error: invalid cache_release_tag: {cache_tag}")
+          entry = data.get("assets", {}).get("macos", {})
+          name = entry.get("name", "")
+          sha = entry.get("sha256", "").lower()
+          if not re.fullmatch(r"[A-Za-z0-9._-]+\.zip", name):
+              raise SystemExit(f"error: invalid cached macos asset name: {name}")
+          if not re.fullmatch(r"[0-9a-f]{64}", sha):
+              raise SystemExit(f"error: invalid cached macos sha256: {sha}")
+          with open(out_path, "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={tag[1:]}\n")
+              out.write(f"target_sha={target_sha}\n")
+              out.write(f"cache_tag={cache_tag}\n")
+              out.write(f"macos_asset={name}\n")
+              out.write(f"macos_sha256={sha}\n")
+              out.write(f"godot_assets_sha={godot_sha}\n")
+          PY
+
+  package-macos:
+    name: Package macOS (DMG + ZIP)
+    needs: [verify-cache]
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-cache.outputs.target_sha }}
+          persist-credentials: false
+
+      - name: Download cached macOS raw build, inject version & package DMG + ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+          VERSION: ${{ needs.verify-cache.outputs.version }}
+          CACHE_TAG: ${{ needs.verify-cache.outputs.cache_tag }}
+          MACOS_ASSET: ${{ needs.verify-cache.outputs.macos_asset }}
+          MACOS_SHA256: ${{ needs.verify-cache.outputs.macos_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p raw dist
+          gh release download "${CACHE_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "${MACOS_ASSET}" --dir raw
+          actual_sha="$(shasum -a 256 "raw/${MACOS_ASSET}" | awk '{print $1}')"
+          [[ "${actual_sha}" == "${MACOS_SHA256}" ]] || { printf 'error: macos raw sha mismatch\n' >&2; exit 1; }
+
+          rm -rf stage && mkdir -p stage
+          ditto -x -k "raw/${MACOS_ASSET}" stage
+          app_path="$(find stage -maxdepth 2 -name '*.app' -type d | head -n 1)"
+          [[ -d "${app_path}" ]] || { printf 'error: .app not found in cached macOS raw zip\n' >&2; exit 1; }
+
+          # Refresh universal dylib from pinned SDK so SDK bumps propagate cleanly.
+          ./scripts/install-sdk.sh
+          ffi_src="Plugins/PopgunSDK/Source/ThirdParty/popgun_ffi/lib/Mac/libpopgun_ffi.dylib"
+          while IFS= read -r -d '' dylib_dst; do
+            cp -f "${ffi_src}" "${dylib_dst}"
+            chmod 0755 "${dylib_dst}"
+          done < <(find "${app_path}/Contents" -name 'libpopgun_ffi.dylib' -type f -print0)
+
+          # Inject release version into macOS bundle Info.plist.
+          plist="${app_path}/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${plist}" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "${plist}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "${plist}" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${VERSION}" "${plist}"
+
+          cp -f CREDITS.txt "${app_path}/Contents/Resources/CREDITS.txt"
+
+          refreshed_zip="stage/popgun-arena-unreal-refreshed.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${app_path}" "${refreshed_zip}"
+
+          ./packaging/macos/build-dmg.sh \
+            --app-zip "${refreshed_zip}" \
+            --version "${TAG}" \
+            --out-dmg "dist/popgun-arena-unreal-${TAG}-macos.dmg" \
+            --out-zip "dist/popgun-arena-unreal-${TAG}-macos.zip" \
+            --app-name "PopGun Arena Unreal" \
+            --bundle-id "gg.maxc.popgun.arena.unreal" \
+            --url-scheme "popgun-unreal" \
+            --unreal-windowed
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-macos
+          path: dist/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build & Package Linux (Self-Hosted UE 5.9)
+    needs: [verify-cache]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.UNREAL_LINUX_WIN_ENABLED == 'true'
+    runs-on: [self-hosted, linux, popgun-games-linux]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-cache.outputs.target_sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Open-Makers/popgun-space-arena-godot
+          ref: ${{ needs.verify-cache.outputs.godot_assets_sha }}
+          path: .godot-assets
+          persist-credentials: false
+
+      - name: Install pinned SDK & build Linux Shipping archive
+        env:
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+          GODOT_ASSETS_DIR: ${{ github.workspace }}/.godot-assets
+        run: |
+          set -euo pipefail
+          ./scripts/install-sdk.sh
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          bash scripts/package-space-arena.sh linux "${TAG}" "${GITHUB_WORKSPACE}/dist"
+          ls -lh "${GITHUB_WORKSPACE}/dist"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-linux
+          path: dist/popgun-arena-unreal-*-linux.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build & Package Windows (Self-Hosted UE 5.9)
+    needs: [verify-cache]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.UNREAL_LINUX_WIN_ENABLED == 'true'
+    runs-on: [self-hosted, windows, popgun-games-win]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify-cache.outputs.target_sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Open-Makers/popgun-space-arena-godot
+          ref: ${{ needs.verify-cache.outputs.godot_assets_sha }}
+          path: .godot-assets
+          persist-credentials: false
+
+      - name: Install pinned SDK & build Windows Shipping archive
+        shell: bash
+        env:
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+          GODOT_ASSETS_DIR: ${{ github.workspace }}/.godot-assets
+        run: |
+          set -euo pipefail
+          ./scripts/install-sdk.sh
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          bash scripts/package-space-arena.sh windows "${TAG}" "${GITHUB_WORKSPACE}/dist"
+          ls -lh "${GITHUB_WORKSPACE}/dist"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-windows
+          path: dist/popgun-arena-unreal-*-windows.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release & Attest Provenance
+    needs: [verify-cache, package-macos, build-linux, build-windows]
+    if: >-
+      always() &&
+      needs.verify-cache.result == 'success' &&
+      needs.package-macos.result == 'success' &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum popgun-arena-unreal-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create draft release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+          TARGET_SHA: ${{ needs.verify-cache.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            is_draft="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft')"
+            if [[ "${is_draft}" != "true" ]]; then
+              printf 'error: release %s is already published; refusing to overwrite assets\n' "${TAG}" >&2
+              exit 1
+            fi
+          else
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${TARGET_SHA}" \
+              --draft \
+              --title "PopGun Space Arena (Unreal) ${TAG}" \
+              --generate-notes
+          fi
+          gh release upload "${TAG}" release-assets/* --repo "${GITHUB_REPOSITORY}" --clobber
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: release-assets/*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify-cache.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false

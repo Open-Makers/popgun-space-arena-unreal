@@ -10,7 +10,7 @@ forbidden="$(find . -maxdepth 8 \
   -not -path './.git/*' \
   -not -path './Plugins/PopgunSDK/*' \
   | sed 's|^\./||' \
-  | grep -E '(^|/)(server\.toml|\.env(\.|$)|build-cache\.json$)|\.(dll|so|dylib|pck|exe|apk|aab|ipa|lib|pdb|exp|a|o|obj)$' || true)"
+  | grep -E '(^|/)(server\.toml|\.env(\.|$))|\.(dll|so|dylib|pck|exe|apk|aab|ipa|lib|pdb|exp|a|o|obj)$' || true)"
 if [[ -n "${forbidden}" ]]; then
   printf 'error: forbidden files present:\n%s\n' "${forbidden}" >&2
   exit 1
@@ -35,9 +35,14 @@ if [[ -n "${server_refs}" ]]; then
 fi
 
 if [[ -d .github/workflows ]]; then
-  bad_wf="$(grep -rIEn '(self-hosted|popgunbuilder|pull_request_target|workflow_run|issue_comment)' .github/workflows || true)"
+  bad_wf="$(grep -rIEn '(popgunbuilder|pull_request_target|workflow_run|issue_comment)' .github/workflows || true)"
   if [[ -n "${bad_wf}" ]]; then
     printf 'error: forbidden workflow construct found:\n%s\n' "${bad_wf}" >&2
+    exit 1
+  fi
+  bad_sh="$(grep -rIEn --exclude='release.yml' 'self-hosted' .github/workflows || true)"
+  if [[ -n "${bad_sh}" ]]; then
+    printf 'error: self-hosted runners are forbidden outside release.yml:\n%s\n' "${bad_sh}" >&2
     exit 1
   fi
 fi
