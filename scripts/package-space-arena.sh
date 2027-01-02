@@ -174,11 +174,12 @@ PAK_BYTES="$(wc -c < "$SIZE_FILE" | tr -d '[:space:]')"
 (( PAK_BYTES > 30000000 )) || die "cooked payload too small (${PAK_BYTES} bytes): $SIZE_FILE"
 PAK_LIST="$(run_ue "$UE_PAK" "$(conv_path -w "$PAK_FILE")" -List)"
 if [[ -f "$UTOC_FILE" ]]; then PAK_LIST+=$'\n'"$(run_ue "$UE_PAK" "$(conv_path -w "$UTOC_FILE")" -List)"; fi
-for asset in SM_vanguard_viper SM_vanguard_viper_cockpit SM_aurora SM_bastion SW_music_01 SW_player_laser_v1 SW_engine_hum_loop M_GasGiant M_SpaceSky M_FireVolume; do
+for asset in SM_vanguard_{viper,nova,wraith,bastion,viper_cockpit} M_Vanguard{Skin,Metal,Light} T_VanguardPanels \
+  SM_aurora SM_bastion SW_music_01 SW_player_laser_v1 SW_engine_hum_loop M_GasGiant M_SpaceSky M_FireVolume; do
   grep -Eq "(^|[/\\\\])${asset}\\.uasset([^[:alnum:]_]|$)" <<< "$PAK_LIST" || die "cooked asset missing: $asset"
 done
-for asset in HologramAurora.png HologramBastion.png; do
-  [[ -s "${STAGED_DIR}/SpaceArena/Content/UI/${asset}" ]] || grep -Eq "(^|[/\\\\])UI[/\\\\]${asset}([^[:alnum:]_]|$)" <<< "$PAK_LIST" || die "UI hologram missing: $asset"
+for asset in HologramAurora.png HologramBastion.png ShipPreview_{Viper,Nova,Wraith,Bastion}.png; do
+  [[ -s "${STAGED_DIR}/SpaceArena/Content/UI/${asset}" ]] || grep -Eq "(^|[/\\\\])UI[/\\\\]${asset}([^[:alnum:]_]|$)" <<< "$PAK_LIST" || die "UI image missing: $asset"
 done
 [[ -s "${STAGED_DIR}/SpaceArena/Content/Maps/carriers.toml" ]] || grep -Eq "(^|[/\\\\])Maps[/\\\\]carriers\\.toml([^[:alnum:]_]|$)" <<< "$PAK_LIST" || die "Menu backdrop map missing: Maps/carriers.toml"
 cp -f "$CREDITS_SRC" "${STAGED_DIR}/CREDITS.txt"

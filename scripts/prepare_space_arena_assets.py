@@ -60,7 +60,19 @@ EXPECTED_SFX_WAV_NAMES: frozenset[str] = frozenset((
     "SW_torpedo_launch.wav",
 ))
 
-VIPER_TARGET_SPAN_M = 3.52
+VANGUARD_SHIP_STEMS: tuple[str, ...] = (
+    "vanguard_viper",
+    "vanguard_nova",
+    "vanguard_wraith",
+    "vanguard_bastion",
+)
+VANGUARD_SHIP_STEM_SET: frozenset[str] = frozenset(VANGUARD_SHIP_STEMS)
+VANGUARD_MATERIAL_SLOTS: tuple[str, ...] = (
+    "VanguardSkin",
+    "VanguardMetal",
+    "VanguardLight",
+)
+VANGUARD_PANELS_TEXTURE_NAME = "T_VanguardPanels.png"
 COCKPIT_EYE_SOCKET = "SOCKET_Pilot_Eye"
 COCKPIT_OPAQUE_CANOPY_MATERIAL = "MAT_VG07_CanopyGlass"
 
@@ -672,6 +684,85 @@ def make_bounds_entry(
     }
 
 
+def validate_and_extract_vanguard_ship(
+    filename: str, gltf: dict[str, Any], bin_chunk: bytes
+) -> tuple[list[float], list[float], bytes]:
+    """Validate an authored Vanguard ship GLB and extract its embedded VanguardSkin PNG."""
+    for buf in gltf.get("buffers", []):
+        if buf.get("uri"):
+            raise ValueError(f"{filename}: external buffer URI not allowed ({buf['uri']!r})")
+    images = gltf.get("images", [])
+    for img in images:
+        if img.get("uri") or "bufferView" not in img:
+            raise ValueError(f"{filename}: images must be embedded in the GLB BIN chunk")
+
+    materials = gltf.get("materials", [])
+    mat_names = [mat.get("name") for mat in materials]
+    if mat_names != list(VANGUARD_MATERIAL_SLOTS):
+        raise ValueError(
+            f"{filename}: expected exact material slots {list(VANGUARD_MATERIAL_SLOTS)}, got {mat_names}"
+        )
+
+    meshes = gltf.get("meshes", [])
+    if not meshes:
+        raise ValueError(f"{filename}: GLB has no meshes")
+    used_materials: set[int] = set()
+    for mesh_idx, mesh in enumerate(meshes):
+        prims = mesh.get("primitives", [])
+        if not prims:
+            raise ValueError(f"{filename}: mesh {mesh_idx} has no primitives")
+        for prim_idx, prim in enumerate(prims):
+            attrs = prim.get("attributes", {})
+            for req in ("POSITION", "COLOR_0"):
+                if req not in attrs:
+                    raise ValueError(
+                        f"{filename}: mesh {mesh_idx} primitive {prim_idx} missing required attribute {req}"
+                    )
+            mat_idx = prim.get("material")
+            if not isinstance(mat_idx, int) or mat_idx < 0 or mat_idx >= len(materials):
+                raise ValueError(
+                    f"{filename}: mesh {mesh_idx} primitive {prim_idx} has invalid material index {mat_idx!r}"
+                )
+            used_materials.add(mat_idx)
+            if materials[mat_idx].get("name") == "VanguardSkin" and "TEXCOORD_0" not in attrs:
+                raise ValueError(
+                    f"{filename}: mesh {mesh_idx} primitive {prim_idx} (VanguardSkin) missing TEXCOORD_0"
+                )
+
+    if used_materials != set(range(len(VANGUARD_MATERIAL_SLOTS))):
+        raise ValueError(
+            f"{filename}: not all material slots are referenced by primitives "
+            f"(used={sorted(used_materials)}, expected={list(range(len(VANGUARD_MATERIAL_SLOTS)))})"
+        )
+
+    base_tex = materials[0].get("pbrMetallicRoughness", {}).get("baseColorTexture")
+    if not isinstance(base_tex, dict) or "index" not in base_tex:
+        raise ValueError(f"{filename}: VanguardSkin material missing pbrMetallicRoughness.baseColorTexture")
+    textures = gltf.get("textures", [])
+    tex_idx = base_tex["index"]
+    if not isinstance(tex_idx, int) or tex_idx < 0 or tex_idx >= len(textures):
+        raise ValueError(f"{filename}: invalid baseColorTexture index {tex_idx!r}")
+    img_idx = textures[tex_idx].get("source")
+    if not isinstance(img_idx, int) or img_idx < 0 or img_idx >= len(images):
+        raise ValueError(f"{filename}: invalid texture image source index {img_idx!r}")
+    img = images[img_idx]
+    if img.get("mimeType") != "image/png":
+        raise ValueError(f"{filename}: expected embedded image/png, got {img.get('mimeType')!r}")
+
+    bv = gltf["bufferViews"][img["bufferView"]]
+    byte_offset = bv.get("byteOffset", 0)
+    byte_length = bv["byteLength"]
+    png_bytes = bin_chunk[byte_offset : byte_offset + byte_length]
+    if len(png_bytes) != byte_length or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{filename}: invalid or truncated embedded PNG payload")
+
+    min_v, max_v = compute_gltf_bounds(gltf, bin_chunk)
+    extents = [max_v[i] - min_v[i] for i in range(3)]
+    if min(extents) <= 0.0:
+        raise ValueError(f"{filename}: degenerate bounds {extents}")
+    return min_v, max_v, png_bytes
+
+
 def validate_carrier_glb(
     filename: str, gltf: dict[str, Any], bin_chunk: bytes
 ) -> tuple[list[float], list[float], int, int]:
@@ -978,25 +1069,36 @@ def main() -> int:
 
     bounds_manifest: dict[str, dict[str, Any]] = {"ships": {}, "arena": {}, "carriers": {}}
 
-    # 1. Ship GLBs (retain 9-source validation; replace only vanguard_viper from SourceAssets)
+    # 1. Ship GLBs (retain 9-source validation; override 4 Vanguard ships from SourceAssets unchanged at scale 1)
     ship_glbs = sorted((GODOT_DEMO / "models").glob("*.glb"))
     if len(ship_glbs) != 9:
         raise RuntimeError(f"Expected 9 ship GLBs, found {len(ship_glbs)}")
+    vanguard_panels_png: bytes | None = None
+    vanguard_panels_source: str | None = None
+    seen_vanguard: set[str] = set()
     for src in ship_glbs:
-        if src.stem == "vanguard_viper":
-            viper_src = SOURCE_ASSETS_SHIPS / "vanguard_viper.glb"
-            if not viper_src.exists():
-                raise RuntimeError(f"Missing Viper source asset: {viper_src}")
-            gltf, bin_chunk = parse_glb(viper_src)
-            raw_min, raw_max = compute_gltf_bounds(gltf, bin_chunk)
-            raw_span = raw_max[0] - raw_min[0]
-            if raw_span <= 0.0:
-                raise RuntimeError(f"Invalid Viper wingspan in {viper_src}: {raw_span}")
-            scale = VIPER_TARGET_SPAN_M / raw_span
-            wrap_scene_roots(gltf, "PopgunViperImportRoot", scale=[scale, scale, scale])
-            min_v, max_v = compute_gltf_bounds(gltf, bin_chunk)
-            bounds_manifest["ships"]["vanguard_viper"] = make_bounds_entry(min_v, max_v)
-            write_glb(PREPARED_ROOT / "Ships" / "vanguard_viper.glb", gltf, bin_chunk)
+        if src.stem in VANGUARD_SHIP_STEM_SET:
+            vanguard_src = SOURCE_ASSETS_SHIPS / f"{src.stem}.glb"
+            if not vanguard_src.exists():
+                raise RuntimeError(f"Missing Vanguard source asset: {vanguard_src}")
+            raw_bytes = vanguard_src.read_bytes()
+            gltf, bin_chunk = parse_glb_bytes(raw_bytes, str(vanguard_src))
+            min_v, max_v, png_bytes = validate_and_extract_vanguard_ship(
+                vanguard_src.name, gltf, bin_chunk
+            )
+            if vanguard_panels_png is None:
+                vanguard_panels_png = png_bytes
+                vanguard_panels_source = vanguard_src.name
+            elif png_bytes != vanguard_panels_png:
+                raise RuntimeError(
+                    f"Embedded Vanguard panels PNG mismatch between "
+                    f"{vanguard_panels_source} and {vanguard_src.name}"
+                )
+            entry = make_bounds_entry(min_v, max_v)
+            entry["vanguard"] = True
+            bounds_manifest["ships"][src.stem] = entry
+            (PREPARED_ROOT / "Ships" / f"{src.stem}.glb").write_bytes(raw_bytes)
+            seen_vanguard.add(src.stem)
             continue
 
         gltf, bin_chunk = parse_glb(src)
@@ -1004,6 +1106,11 @@ def main() -> int:
         min_v, max_v = compute_gltf_bounds(gltf, bin_chunk)
         bounds_manifest["ships"][src.stem] = make_bounds_entry(min_v, max_v)
         write_glb(PREPARED_ROOT / "Ships" / src.name, gltf, bin_chunk)
+
+    if seen_vanguard != VANGUARD_SHIP_STEM_SET or vanguard_panels_png is None:
+        missing_vanguard = sorted(VANGUARD_SHIP_STEM_SET - seen_vanguard)
+        raise RuntimeError(f"Missing expected Vanguard ship(s) in ship list: {missing_vanguard}")
+    (PREPARED_ROOT / VANGUARD_PANELS_TEXTURE_NAME).write_bytes(vanguard_panels_png)
 
     # 1b. Viper 3D Cockpit GLB (1:1 around SOCKET_Pilot_Eye, opaque canopy bubble excluded)
     cockpit_src = SOURCE_ASSETS_SHIPS / "vanguard_viper_cockpit.glb"

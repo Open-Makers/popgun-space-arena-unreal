@@ -269,51 +269,40 @@ namespace
 			];
 	}
 
-	struct FMenuShipIconAsset
+	struct FMenuTextureAsset
 	{
 		TStrongObjectPtr<UTexture2D> Texture;
 		FSlateBrush Brush;
 	};
 
-	const TCHAR* MenuShipIconRelativePath(int32 ClassIndex)
-	{
-		switch (ClassIndex)
-		{
-		case 0:
-			return TEXT("UI/ShipIcon_Viper.png");
-		case 1:
-			return TEXT("UI/ShipIcon_Nova.png");
-		case 2:
-			return TEXT("UI/ShipIcon_Wraith.png");
-		default:
-			return TEXT("UI/ShipIcon_Bastion.png");
-		}
-	}
+	constexpr const TCHAR* ShipNames[] = { TEXT("Viper"), TEXT("Nova"), TEXT("Wraith"), TEXT("Bastion") };
 
-	TSharedPtr<FMenuShipIconAsset> MenuLoadShipIconAsset(int32 ClassIndex)
+	TSharedPtr<FMenuTextureAsset> MenuLoadShipImage(int32 ClassIndex, const TCHAR* Kind, const FVector2D& ImageSize)
 	{
-		const FString IconPath = FPaths::ProjectContentDir() / MenuShipIconRelativePath(ClassIndex);
+		const FString AssetPath = FPaths::ProjectContentDir() / FString::Printf(TEXT("UI/Ship%s_%s.png"), Kind, ShipNames[ClassIndex]);
 		TArray<uint8> FileBytes;
-		if (!FFileHelper::LoadFileToArray(FileBytes, *IconPath) || FileBytes.IsEmpty())
+		if (!FFileHelper::LoadFileToArray(FileBytes, *AssetPath) || FileBytes.IsEmpty())
 		{
+			UE_LOG(LogTemp, Warning, TEXT("Cannot read ship image: %s"), *AssetPath);
 			return nullptr;
 		}
-		UTexture2D* IconTex = FImageUtils::ImportBufferAsTexture2D(FileBytes);
-		if (!IconTex)
+		UTexture2D* Tex = FImageUtils::ImportBufferAsTexture2D(FileBytes);
+		if (!Tex)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("Cannot decode ship image: %s"), *AssetPath);
 			return nullptr;
 		}
-		IconTex->LODGroup = TEXTUREGROUP_UI;
-		IconTex->AddressX = TA_Clamp;
-		IconTex->AddressY = TA_Clamp;
-		IconTex->Filter = TF_Bilinear;
-		IconTex->SRGB = true;
-		IconTex->UpdateResource();
+		Tex->LODGroup = TEXTUREGROUP_UI;
+		Tex->AddressX = TA_Clamp;
+		Tex->AddressY = TA_Clamp;
+		Tex->Filter = TF_Bilinear;
+		Tex->SRGB = true;
+		Tex->UpdateResource();
 
-		TSharedRef<FMenuShipIconAsset> Asset = MakeShared<FMenuShipIconAsset>();
-		Asset->Texture.Reset(IconTex);
-		Asset->Brush.SetResourceObject(IconTex);
-		Asset->Brush.ImageSize = FVector2D(34.0, 34.0);
+		TSharedRef<FMenuTextureAsset> Asset = MakeShared<FMenuTextureAsset>();
+		Asset->Texture.Reset(Tex);
+		Asset->Brush.SetResourceObject(Tex);
+		Asset->Brush.ImageSize = ImageSize;
 		Asset->Brush.DrawAs = ESlateBrushDrawType::Image;
 		Asset->Brush.Tiling = ESlateBrushTileType::NoTile;
 		return Asset;
@@ -396,7 +385,7 @@ namespace
 	// Top-down ship silhouette rendered from Content/UI/ShipIcon_<Name>.png, with Slate-box fallback.
 	TSharedRef<SWidget> MenuBuildShipSilhouette(int32 ClassIndex, TWeakObjectPtr<ASpaceArenaPawn> WeakPawn)
 	{
-		if (TSharedPtr<FMenuShipIconAsset> IconAsset = MenuLoadShipIconAsset(ClassIndex))
+		if (TSharedPtr<FMenuTextureAsset> IconAsset = MenuLoadShipImage(ClassIndex, TEXT("Icon"), FVector2D(34, 34)))
 		{
 			return SNew(SBox)
 				.WidthOverride(42.0f)
@@ -424,6 +413,27 @@ namespace
 		}
 
 		return MenuBuildShipSilhouetteFallback(ClassIndex, WeakPawn);
+	}
+
+	TSharedRef<SWidgetSwitcher> MenuBuildShipPreview(TAttribute<int32> SelectedClass)
+	{
+		TSharedRef<SWidgetSwitcher> Preview = SNew(SWidgetSwitcher)
+			.WidgetIndex(SelectedClass);
+		for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(ShipNames)); ++Index)
+		{
+			if (TSharedPtr<FMenuTextureAsset> Image = MenuLoadShipImage(Index, TEXT("Preview"), FVector2D(320, 160)))
+			{
+				Preview->AddSlot()
+				[
+					SNew(SImage).Image_Lambda([Image]() -> const FSlateBrush* { return &Image->Brush; })
+				];
+			}
+			else
+			{
+				Preview->AddSlot()[SNullWidget::NullWidget];
+			}
+		}
+		return Preview;
 	}
 }
 
@@ -970,7 +980,7 @@ TSharedRef<SWidget> SSpaceArenaMenu::BuildSessionTab()
 		// Ship Class cards
 		+ SVerticalBox::Slot()
 		.AutoHeight()
-		.Padding(0.0f, 10.0f, 0.0f, 18.0f)
+		.Padding(0.0f, 8.0f, 0.0f, 8.0f)
 		[
 			MakeLabeledRow(
 				TEXT("Ship Class"),
@@ -992,6 +1002,17 @@ TSharedRef<SWidget> SSpaceArenaMenu::BuildSessionTab()
 					MakeShipClassCard(3, TEXT("BASTION"))
 				]
 			)
+		]
+
+		+ SVerticalBox::Slot()
+		.AutoHeight()
+		.HAlign(HAlign_Center)
+		[
+			MenuBuildShipPreview(TAttribute<int32>::CreateLambda([WeakPawn = OwnerPawn]()
+			{
+				const ASpaceArenaPawn* Pawn = WeakPawn.Get();
+				return Pawn ? Pawn->GetShipClass() : 0;
+			}))
 		]
 
 		+ SVerticalBox::Slot()
@@ -2239,6 +2260,29 @@ TSharedRef<SWidget> SSpaceArenaMenu::MakeShipClassCard(int32 ClassIndex, const F
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSpaceArenaMenuShipPreviewTest,
+	"SpaceArena.UI.MenuShipPreview",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSpaceArenaMenuShipPreviewTest::RunTest(const FString& Parameters)
+{
+	int32 Selection = 0;
+	const auto Preview = MenuBuildShipPreview(TAttribute<int32>::CreateLambda([&Selection]() { return Selection; }));
+	TSet<const SWidget*> Images;
+	for (Selection = 0; Selection < 4; ++Selection)
+	{
+		Preview->UpdateAllAttributes();
+		const auto Active = Preview->GetActiveWidget();
+		if (Active.IsValid() && Active->GetType() == FName(TEXT("SImage")))
+		{
+			Images.Add(Active.Get());
+		}
+	}
+	TestEqual(TEXT("Changing class displays four distinct ship previews"), Images.Num(), 4);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FSpaceArenaMenuKeybindsTest,
 	"SpaceArena.UI.MenuKeybindsTableAndF1Tab",

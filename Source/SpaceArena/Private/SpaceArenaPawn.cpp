@@ -165,11 +165,11 @@ namespace
 			LocalMove.Z * CarriersLateralThrustScale);
 	}
 
-	// Viper recessed elliptical plasma aperture geometry on UE PlaneMesh (100x100 cm, normal +Z).
+	// Viper circular plasma aperture geometry on UE PlaneMesh (100x100 cm, normal +Z).
 	// Pitch +90 maps local +Z -> -X (aft toward chase camera), local +X -> +Z (height), local +Y -> +Y (width).
-	// Nozzle opening in UE cm: ~32x19 cm inner throat, ~39x25 cm outer petals; radial shader fades to 0 by r=0.96.
-	constexpr float ViperPlasmaRecessCm = 2.5f;
-	const FVector ViperPlasmaApertureScale(0.27f, 0.42f, 1.0f);
+	// Visible circular exhaust cap diameter is 33.27 cm; uniform 0.34 scale sits 0.3 cm aft of the flush nozzle face.
+	constexpr float ViperPlasmaAftOffsetCm = -0.3f;
+	const FVector ViperPlasmaApertureScale(0.34f, 0.34f, 1.0f);
 
 	void EstimateRemoteViperDrive(float SpeedCm, float& OutPower, bool& OutAfterburner, bool bCarriers = false)
 	{
@@ -286,7 +286,7 @@ namespace
 				Aperture->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 				Aperture->SetCastShadow(false);
 				Aperture->SetupAttachment(Parent);
-				Aperture->SetRelativeLocation(Offset + FVector(ViperPlasmaRecessCm, 0.0f, 0.0f));
+				Aperture->SetRelativeLocation(Offset + FVector(ViperPlasmaAftOffsetCm, 0.0f, 0.0f));
 				Aperture->SetRelativeRotation(FRotator(90.0f, 0.0f, 0.0f));
 				Aperture->SetRelativeScale3D(ViperPlasmaApertureScale);
 				Aperture->SetMaterial(0, Mat);
@@ -4352,7 +4352,7 @@ void ASpaceArenaPawn::ReconcileEntities(float DeltaSeconds)
 				RemoteActor->SetActorRotation(FinalActorQuat);
 			}
 
-			// Remote thruster visuals: Viper uses recessed plasma aperture glow; non-Viper keeps legacy cones
+			// Remote thruster visuals: Viper uses aft-facing plasma aperture glow; non-Viper keeps legacy cones
 			if (!State.ThrusterPlumes.IsEmpty())
 			{
 				const float SpeedCm = State.SnapVelocityCm.Size();
@@ -4511,31 +4511,34 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Parameters)
 {
-	// 1. Viper exhaust offsets are exact UE cm; Ally and non-Viper keep their own offsets
-	const TArray<FVector> ViperExhausts = USpaceArenaVisualAssets::GetExhaustOffsetsUeCm(TEXT("vanguard_viper"));
-	TestEqual(TEXT("Viper has 2 exhaust nozzles"), ViperExhausts.Num(), 2);
-	if (ViperExhausts.Num() == 2)
-	{
-		TestTrue(TEXT("Viper left exhaust matches exact UE cm"),
-			ViperExhausts[0].Equals(FVector(-130.92f, -46.04f, 1.44f), 0.01f));
-		TestTrue(TEXT("Viper right exhaust matches exact UE cm"),
-			ViperExhausts[1].Equals(FVector(-130.92f, 46.04f, 1.44f), 0.01f));
-	}
-
+	// 1. Both exhausts must line up with a real player hull, not the fallback cone.
 	const TArray<FVector> AllyExhausts = USpaceArenaVisualAssets::GetExhaustOffsetsUeCm(TEXT("vanguard_ally"));
 	TestEqual(TEXT("Ally has 2 exhaust nozzles"), AllyExhausts.Num(), 2);
 	if (AllyExhausts.Num() == 2)
 	{
 		TestFalse(TEXT("Ally exhausts do not inherit Viper offsets"),
-			AllyExhausts[0].Equals(FVector(-130.92f, -46.04f, 1.44f), 1.0f));
+			AllyExhausts[0].Equals(FVector(-114.655, -66.01, -1.219), 1.0));
 	}
 
-	const TArray<FVector> NovaExhausts = USpaceArenaVisualAssets::GetExhaustOffsetsUeCm(TEXT("vanguard_nova"));
-	TestEqual(TEXT("Nova has 2 exhaust nozzles"), NovaExhausts.Num(), 2);
-	if (NovaExhausts.Num() == 2)
+	const USpaceArenaVisualAssets* Assets = GetDefault<USpaceArenaVisualAssets>();
+	for (uint8 ShipId = 0; ShipId < 4; ++ShipId)
 	{
-		TestFalse(TEXT("Nova exhausts do not inherit Viper offsets"),
-			NovaExhausts[0].Equals(FVector(-130.92f, -46.04f, 1.44f), 1.0f));
+		const FSpaceShipArchetype Archetype = USpaceArenaVisualAssets::GetShipArchetype(ShipId);
+		UStaticMesh* PlayerMesh = USpaceArenaVisualAssets::LoadShipStaticMesh(ShipId, false, true, 0);
+		if (!TestNotNull(Archetype.ModelKey + TEXT(" mesh loads"), PlayerMesh))
+		{
+			continue;
+		}
+		TestEqual(TEXT("Selected class loads its own hull"), PlayerMesh->GetName(), TEXT("SM_") + Archetype.ModelKey);
+		const TArray<FVector>& Exhausts = Archetype.ExhaustOffsetsUeCm;
+		if (TestEqual(Archetype.ModelKey + TEXT(" has twin nozzles"), Exhausts.Num(), 2))
+		{
+			const FBox Bounds = PlayerMesh->GetBoundingBox().ExpandBy(0.1);
+			TestTrue(Archetype.ModelKey + TEXT(" exhausts on opposite sides of aft hull"),
+				Exhausts[0].Y < 0 && Exhausts[1].Y > 0 && Exhausts[0].X < 0 &&
+				Exhausts[0].MirrorByVector(FVector::RightVector).Equals(Exhausts[1], 0.01) &&
+				Bounds.IsInsideOrOn(Exhausts[0]) && Bounds.IsInsideOrOn(Exhausts[1]));
+		}
 	}
 
 	// 2. Chase camera pulls Viper back while preserving other classes
@@ -4565,7 +4568,6 @@ bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Param
 		ASpaceArenaPawn::Evaluate3DCockpitVisible(true, false, false, 0, false));
 
 	// 4. Cockpit mesh loader never falls back to ConeMesh
-	const USpaceArenaVisualAssets* Assets = GetDefault<USpaceArenaVisualAssets>();
 	UStaticMesh* CockpitMeshAsset = USpaceArenaVisualAssets::LoadViperCockpitStaticMesh();
 	if (Assets && Assets->ConeMesh)
 	{
@@ -4573,7 +4575,7 @@ bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Param
 			CockpitMeshAsset != Assets->ConeMesh.Get());
 	}
 
-	// 5. Viper recessed plasma aperture glow: brightness-only power response, aft-facing recessed elliptical PlaneMesh
+	// 5. Viper circular plasma aperture: brightness-only power response.
 	const float IdleIntensity = EvalViperPlasmaIntensity(0.0f, false);
 	const float CruiseIntensity = EvalViperPlasmaIntensity(1.0f, false);
 	const float BoostIntensity = EvalViperPlasmaIntensity(1.55f, true);
@@ -4581,9 +4583,11 @@ bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Param
 	TestTrue(TEXT("Viper idle plasma glow is restrained but visible"), IdleIntensity >= 0.40f && IdleIntensity <= 0.70f);
 	TestTrue(TEXT("Viper cruise plasma glow is visibly stronger than idle"), CruiseIntensity > IdleIntensity * 2.2f);
 	TestTrue(TEXT("Viper boost plasma glow exceeds full cruise"), BoostIntensity > CruiseIntensity * 1.4f);
-	TestTrue(TEXT("Viper aperture plane is recessed forward inside nozzle"), ViperPlasmaRecessCm > 0.0f);
-	TestTrue(TEXT("Viper aperture plane matches horizontally elliptical nozzle width > height"),
-		ViperPlasmaApertureScale.Y > ViperPlasmaApertureScale.X && ViperPlasmaApertureScale.X > 0.15f);
+	TestTrue(TEXT("Viper aperture plane sits slightly aft of flush nozzle face"),
+		ViperPlasmaAftOffsetCm < 0.0f && ViperPlasmaAftOffsetCm >= -1.0f);
+	TestTrue(TEXT("Viper aperture plane is circular (~34 cm diameter for 33.27 cm cap)"),
+		FMath::IsNearlyEqual(ViperPlasmaApertureScale.X, ViperPlasmaApertureScale.Y, 0.001)
+		&& ViperPlasmaApertureScale.X >= 0.32 && ViperPlasmaApertureScale.X <= 0.36);
 
 	// Pitch +90 maps PlaneMesh local +Z (normal) to -X (aft toward chase camera), +X -> +Z (height), +Y -> +Y (width)
 	const FQuat ApertureQuat = FRotator(90.0f, 0.0f, 0.0f).Quaternion();
@@ -4619,7 +4623,7 @@ bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Param
 
 		UStaticMeshComponent* AperturePlane = NewObject<UStaticMeshComponent>(GetTransientPackage());
 		AperturePlane->SetStaticMesh(Assets->PlaneMesh);
-		const FVector InitLoc(-128.42f, -46.04f, 1.44f);
+		const FVector InitLoc = FVector(-114.655, -66.01, -1.219) + FVector(ViperPlasmaAftOffsetCm, 0.0, 0.0);
 		AperturePlane->SetRelativeLocation(InitLoc);
 		AperturePlane->SetRelativeScale3D(ViperPlasmaApertureScale);
 		TArray<TWeakObjectPtr<UStaticMeshComponent>> PlanePlumes = { AperturePlane };
@@ -4630,7 +4634,7 @@ bool FSpaceArenaViperCockpitAndChaseRegressionTest::RunTest(const FString& Param
 		UpdateViperPlasmaGlow(PlanePlumes, NullMats, 1.55f, true);
 		TestTrue(TEXT("Viper plasma update is brightness-only and never stretches plane scale"),
 			AperturePlane->GetRelativeScale3D().Equals(ViperPlasmaApertureScale, 0.0001f));
-		TestTrue(TEXT("Viper plasma update never shifts recessed plane location"),
+		TestTrue(TEXT("Viper plasma update never shifts aperture plane location"),
 			AperturePlane->GetRelativeLocation().Equals(InitLoc, 0.0001f));
 	}
 

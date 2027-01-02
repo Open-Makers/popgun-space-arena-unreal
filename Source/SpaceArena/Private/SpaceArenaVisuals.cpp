@@ -127,19 +127,21 @@ TArray<FVector> USpaceArenaVisualAssets::GetExhaustOffsetsUeCm(const FString& Mo
 
 	if (ModelKey == TEXT("vanguard_nova"))
 	{
-		AddGodot(-0.26, 0.01, 1.40);
-		AddGodot(0.26, 0.01, 1.40);
+		// Exact UE cm nozzle face centers for SM_vanguard_nova (already in UE space, no Godot conversion)
+		Out.Add(FVector(-135.125, -43.01, 7.337));
+		Out.Add(FVector(-135.125, 43.01, 7.337));
 	}
 	else if (ModelKey == TEXT("vanguard_wraith"))
 	{
-		AddGodot(-0.30, 0.01, 1.05);
-		AddGodot(0.30, 0.01, 1.05);
+		// Exact UE cm nozzle face centers for SM_vanguard_wraith
+		Out.Add(FVector(-95.9, -32.6, 3.34));
+		Out.Add(FVector(-95.9, 32.6, 3.34));
 	}
 	else if (ModelKey == TEXT("vanguard_bastion"))
 	{
-		AddGodot(-1.22, 0.01, 1.28);
-		AddGodot(0.0, 0.01, 1.36);
-		AddGodot(1.22, 0.01, 1.28);
+		// Exact UE cm nozzle face centers for SM_vanguard_bastion
+		Out.Add(FVector(-126.84, -71.52, -3.984));
+		Out.Add(FVector(-126.84, 71.52, -3.984));
 	}
 	else if (ModelKey == TEXT("syndicate_wasp"))
 	{
@@ -164,9 +166,9 @@ TArray<FVector> USpaceArenaVisualAssets::GetExhaustOffsetsUeCm(const FString& Mo
 	}
 	else if (ModelKey == TEXT("vanguard_viper"))
 	{
-		// Exact UE cm nozzle centers for SM_vanguard_viper (already in UE space, no Godot conversion)
-		Out.Add(FVector(-130.92f, -46.04f, 1.44f));
-		Out.Add(FVector(-130.92f, 46.04f, 1.44f));
+		// Exact UE cm nozzle face centers for SM_vanguard_viper
+		Out.Add(FVector(-114.655, -66.01, -1.219));
+		Out.Add(FVector(-114.655, 66.01, -1.219));
 	}
 	else
 	{

@@ -35,6 +35,8 @@ BOUNDS_TOLERANCE_CM = 0.75
 IMPORT_OFFSET_YAW_DEG = 90.0
 # Carriers are authored Blender +X bow; Interchange already maps glTF to UE (x, z, y), so no yaw offset.
 CARRIER_IMPORT_YAW_DEG = 0.0
+EXPECTED_VANGUARD_SHIP_COUNT = 4
+VANGUARD_MATERIAL_SLOTS: tuple[str, ...] = ("VanguardSkin", "VanguardMetal", "VanguardLight")
 
 
 def log(msg: str) -> None:
@@ -53,7 +55,8 @@ def clean_content_dirs() -> None:
 
 
 def make_interchange_pipeline(
-    yaw_deg: float, allow_non_power_of_two_textures: bool = False
+    yaw_deg: float,
+    allow_non_power_of_two_textures: bool = False,
 ) -> unreal.InterchangeGenericAssetsPipeline:
     pipeline = unreal.InterchangeGenericAssetsPipeline()
     rot = unreal.Rotator()
@@ -62,8 +65,9 @@ def make_interchange_pipeline(
     rot.roll = 0.0
     pipeline.set_editor_property("import_offset_rotation", rot)
 
+    material_pipeline = pipeline.get_editor_property("material_pipeline")
     if allow_non_power_of_two_textures:
-        texture_pipeline = pipeline.get_editor_property("material_pipeline").get_editor_property("texture_pipeline")
+        texture_pipeline = material_pipeline.get_editor_property("texture_pipeline")
         texture_pipeline.set_editor_property("allow_non_power_of_two", True)
 
     mesh_pipeline = pipeline.get_editor_property("mesh_pipeline")
@@ -293,6 +297,159 @@ def import_linear_mask_texture(
         "address_y": "TA_CLAMP",
     }
     return tex, info
+
+
+def import_srgb_texture(
+    png_path: pathlib.Path,
+    dest_game_dir: str,
+    asset_name: str,
+) -> tuple[unreal.Texture2D, dict[str, Any]]:
+    if not png_path.exists():
+        raise RuntimeError(f"Missing sRGB texture: {png_path}")
+
+    task = unreal.AssetImportTask()
+    task.filename = str(png_path)
+    task.destination_path = dest_game_dir
+    task.destination_name = asset_name
+    task.replace_existing = True
+    task.automated = True
+    task.save = False
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+
+    asset_path = f"{dest_game_dir}/{asset_name}"
+    tex = unreal.EditorAssetLibrary.load_asset(asset_path)
+    if not isinstance(tex, unreal.Texture2D):
+        raise RuntimeError(f"Failed to load imported Texture2D at {asset_path}")
+
+    tex.set_editor_property("srgb", True)
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_FROM_TEXTURE_GROUP)
+    tex.set_editor_property("address_x", unreal.TextureAddress.TA_WRAP)
+    tex.set_editor_property("address_y", unreal.TextureAddress.TA_WRAP)
+    if hasattr(tex, "post_edit_change"):
+        tex.post_edit_change()
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex, only_if_is_dirty=False):
+        raise RuntimeError(f"Failed to save imported Texture2D at {asset_path}")
+
+    info = {
+        "object_path": f"{asset_path}.{asset_name}",
+        "srgb": bool(tex.get_editor_property("srgb")),
+        "address_x": "TA_WRAP",
+        "address_y": "TA_WRAP",
+    }
+    return tex, info
+
+
+def make_constant(
+    mat: unreal.Material,
+    value: float,
+    x: int,
+    y: int,
+) -> unreal.MaterialExpressionConstant:
+    expr = unreal.MaterialEditingLibrary.create_material_expression(
+        mat, unreal.MaterialExpressionConstant, x, y
+    )
+    expr.set_editor_property("r", value)
+    return expr
+
+
+def build_vanguard_materials(
+    vanguard_panels_tex: unreal.Texture2D,
+) -> tuple[dict[str, unreal.Material], dict[str, str]]:
+    mel = unreal.MaterialEditingLibrary
+    mats_by_slot: dict[str, unreal.Material] = {}
+    paths_by_name: dict[str, str] = {}
+
+    for slot_name, kind in (
+        ("VanguardSkin", "skin"),
+        ("VanguardMetal", "metal"),
+        ("VanguardLight", "light"),
+    ):
+        mat_name = f"M_{slot_name}"
+        m = create_material_asset(mat_name)
+        m.set_editor_property("two_sided", True)
+        links: list[bool] = []
+        if kind == "light":
+            m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+            vc = mel.create_material_expression(m, unreal.MaterialExpressionVertexColor, -600, 0)
+            em_k = make_constant(m, 1.4, -600, 260)
+            em = make_multiply(m, vc, em_k, -270, 0)
+            links.append(mel.connect_material_property(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR))
+        else:
+            c: unreal.MaterialExpression = mel.create_material_expression(
+                m, unreal.MaterialExpressionVertexColor, -1090, 0
+            )
+            if kind == "skin":
+                tex_sample = mel.create_material_expression(
+                    m, unreal.MaterialExpressionTextureSample, -1090, 300
+                )
+                tex_sample.set_editor_property("texture", vanguard_panels_tex)
+                c = make_multiply(m, c, tex_sample, -750, 0)
+            met = make_constant(m, 0.38 if kind == "skin" else 0.78, -225, 180)
+            rgh = make_constant(m, 0.38 if kind == "skin" else 0.19, -225, 300)
+            em_k = make_constant(m, 0.055, -720, 410)
+            em = make_multiply(m, c, em_k, -235, 440)
+            links += [
+                mel.connect_material_property(c, "", unreal.MaterialProperty.MP_BASE_COLOR),
+                mel.connect_material_property(met, "", unreal.MaterialProperty.MP_METALLIC),
+                mel.connect_material_property(rgh, "", unreal.MaterialProperty.MP_ROUGHNESS),
+                mel.connect_material_property(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR),
+            ]
+        if not all(links):
+            raise RuntimeError(f"{mat_name}: {links.count(False)} material pin connection(s) failed")
+        paths_by_name[mat_name] = finalize_material(m)
+        mats_by_slot[slot_name] = m
+
+    return mats_by_slot, paths_by_name
+
+
+def assign_and_verify_vanguard_materials(
+    name: str,
+    mesh: unreal.StaticMesh,
+    vanguard_materials: dict[str, unreal.Material],
+) -> dict[str, Any]:
+    """Assign exact VanguardSkin/VanguardMetal/VanguardLight slots, verify, and save."""
+    slots = list(mesh.get_editor_property("static_materials"))
+    slot_names = [str(s.get_editor_property("material_slot_name")) for s in slots]
+    problems: list[str] = []
+
+    expected_slot_set = set(VANGUARD_MATERIAL_SLOTS)
+    if len(slots) != len(VANGUARD_MATERIAL_SLOTS) or set(slot_names) != expected_slot_set:
+        problems.append(f"material slots {slot_names} != exact {list(VANGUARD_MATERIAL_SLOTS)}")
+    else:
+        for idx, slot_name in enumerate(slot_names):
+            mesh.set_material(idx, vanguard_materials[slot_name])
+        if not unreal.EditorAssetLibrary.save_loaded_asset(mesh, only_if_is_dirty=False):
+            problems.append("failed to save StaticMesh after assigning Vanguard materials")
+
+    verified_slots = list(mesh.get_editor_property("static_materials"))
+    material_paths: list[str] = []
+    for idx, slot in enumerate(verified_slots):
+        slot_name = str(slot.get_editor_property("material_slot_name"))
+        mat = slot.get_editor_property("material_interface")
+        mat_path = mat.get_path_name() if mat is not None else ""
+        material_paths.append(mat_path)
+        expected_mat = vanguard_materials.get(slot_name)
+        if expected_mat is not None and mat_path != expected_mat.get_path_name():
+            problems.append(
+                f"slot {idx} ({slot_name}) material {mat_path!r} != {expected_mat.get_path_name()!r}"
+            )
+
+    pkg_dir = f"/Game/Models/Ships/{name}_Pkg"
+    stray_assets = (
+        unreal.EditorAssetLibrary.list_assets(pkg_dir, recursive=True, include_folder=False)
+        if unreal.EditorAssetLibrary.does_directory_exist(pkg_dir)
+        else []
+    )
+    if stray_assets:
+        problems.append(f"unexpected auto-imported assets in {pkg_dir}: {stray_assets}")
+
+    log(f"  {name:26s} vanguard_slots={slot_names} materials={material_paths}")
+    return {
+        "material_slots": slot_names,
+        "material_paths": material_paths,
+        "problems": problems,
+        "materials_ok": not problems,
+    }
 
 
 def create_material_asset(name: str) -> unreal.Material:
@@ -1321,16 +1478,47 @@ def run() -> None:
 
     failures: list[str] = []
 
-    log("=== Importing 9 Ship StaticMeshes ===")
+    log("=== Importing Vanguard Panels Texture & Materials ===")
+    vanguard_panels_tex, vanguard_tex_info = import_srgb_texture(
+        PREPARED_ROOT / "T_VanguardPanels.png",
+        "/Game/Materials",
+        "T_VanguardPanels",
+    )
+    manifest["textures"]["T_VanguardPanels"] = vanguard_tex_info
+    vanguard_materials, vanguard_material_paths = build_vanguard_materials(vanguard_panels_tex)
+
+    log("=== Importing Ship StaticMeshes ===")
+    vanguard_pipeline = make_interchange_pipeline(IMPORT_OFFSET_YAW_DEG)
+    vanguard_pipeline.material_pipeline.import_materials = False
+    vanguard_pipeline.mesh_pipeline.collision = False
+    vanguard_pipeline.mesh_pipeline.generate_lightmap_u_vs = False
+    vanguard_ships_imported: list[str] = []
     for glb in sorted((PREPARED_ROOT / "Ships").glob("*.glb")):
-        obj_path, mesh = import_glb(glb, "Ships", pipeline)
-        check = verify_mesh_bounds(glb.stem, mesh, expected_bounds["ships"][glb.stem])
-        manifest["ships"][glb.stem] = {
+        ship_expected = expected_bounds["ships"][glb.stem]
+        is_vanguard = bool(ship_expected.get("vanguard"))
+        obj_path, mesh = import_glb(glb, "Ships", vanguard_pipeline if is_vanguard else pipeline)
+        check = verify_mesh_bounds(glb.stem, mesh, ship_expected)
+        ship_entry: dict[str, Any] = {
             "object_path": f"{obj_path}.SM_{glb.stem}",
             **check,
         }
+        if is_vanguard:
+            vanguard_ships_imported.append(glb.stem)
+            mat_check = assign_and_verify_vanguard_materials(glb.stem, mesh, vanguard_materials)
+            ship_entry["vanguard"] = True
+            ship_entry.update(mat_check)
+            if not mat_check["materials_ok"]:
+                failures.append(
+                    f"Vanguard ship materials mismatch: {glb.stem}: {'; '.join(mat_check['problems'])}"
+                )
+        manifest["ships"][glb.stem] = ship_entry
         if not check["ok"]:
             failures.append(f"Ship bounds mismatch: {glb.stem} (max_err={check['max_error_cm']}cm)")
+    if len(vanguard_ships_imported) != EXPECTED_VANGUARD_SHIP_COUNT:
+        failures.append(
+            f"Expected {EXPECTED_VANGUARD_SHIP_COUNT} Vanguard ships imported, "
+            f"got {len(vanguard_ships_imported)}: {vanguard_ships_imported}"
+        )
 
     log("=== Importing Arena StaticMeshes ===")
     for glb in sorted((PREPARED_ROOT / "Arena").glob("*.glb")):
@@ -1377,7 +1565,10 @@ def run() -> None:
     manifest["audio"]["sfx"] = import_audio_dir(PREPARED_ROOT / "SFX", "/Game/Audio/SFX")
 
     log("=== Creating Custom Materials ===")
-    manifest["materials"] = build_materials(orbital_surface_tex)
+    manifest["materials"] = {
+        **build_materials(orbital_surface_tex),
+        **vanguard_material_paths,
+    }
 
     if failures:
         for f in failures:

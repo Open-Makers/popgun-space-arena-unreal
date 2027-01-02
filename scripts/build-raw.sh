@@ -222,7 +222,8 @@ EOF
   local pak_listing
   pak_listing="$("${unreal_pak}" "${inspect_container}" -List)"
   local asset_name
-  for asset_name in SM_vanguard_viper SM_vanguard_viper_cockpit SM_aurora SM_bastion SW_music_01 SW_player_laser_v1 SW_engine_hum_loop M_GasGiant M_SpaceSky M_FireVolume M_ShieldOverlay; do
+  for asset_name in SM_vanguard_{viper,nova,wraith,bastion,viper_cockpit} M_Vanguard{Skin,Metal,Light} T_VanguardPanels \
+    SM_aurora SM_bastion SW_music_01 SW_player_laser_v1 SW_engine_hum_loop M_GasGiant M_SpaceSky M_FireVolume M_ShieldOverlay; do
     grep -Eq "(^|/)${asset_name}\\.uasset([^[:alnum:]_]|$)" <<< "${pak_listing}" \
       || { printf 'error: cooked asset missing: %s\n' "${asset_name}" >&2; exit 1; }
   done
