@@ -19,11 +19,26 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Lint scripts & run hygiene check
         run: |
-          shellcheck scripts/install-sdk.sh scripts/check-hygiene.sh
+          shellcheck scripts/install-sdk.sh scripts/check-hygiene.sh scripts/source-tree-sha.sh scripts/build-raw.sh \
+            scripts/package-space-arena.sh packaging/macos/build-dmg.sh
+          python3 -m py_compile scripts/prepare_space_arena_assets.py scripts/ue_import_space_arena_assets.py
           ./scripts/check-hygiene.sh
+
+      - name: Audit workflows with zizmor
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "${tmp_dir}/zizmor.tar.gz" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v1.34.0/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  %s\n' '00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50' "${tmp_dir}/zizmor.tar.gz" | sha256sum -c -
+          tar -xzf "${tmp_dir}/zizmor.tar.gz" -C "${tmp_dir}"
+          "${tmp_dir}/zizmor" --offline --min-severity medium .github/workflows
 
       - name: Validate Unreal project JSON
         run: python3 -c "import json; d = json.load(open('SpaceArena.uproject')); assert 'AdditionalPluginDirectories' not in d; assert any(p['Name'] == 'PopgunSDK' for p in d['Plugins'])"
