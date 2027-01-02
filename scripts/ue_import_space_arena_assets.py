@@ -1490,6 +1490,7 @@ def run() -> None:
     log("=== Importing Ship StaticMeshes ===")
     vanguard_pipeline = make_interchange_pipeline(IMPORT_OFFSET_YAW_DEG)
     vanguard_pipeline.material_pipeline.import_materials = False
+    vanguard_pipeline.material_pipeline.texture_pipeline.import_textures = False
     vanguard_pipeline.mesh_pipeline.collision = False
     vanguard_pipeline.mesh_pipeline.generate_lightmap_u_vs = False
     vanguard_ships_imported: list[str] = []
